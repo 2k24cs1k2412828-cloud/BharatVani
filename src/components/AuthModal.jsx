@@ -190,6 +190,8 @@ export default function AuthModal({
         setErrorMsg('यह ईमेल पहले से पंजीकृत है। कृपया लॉग इन करें / Email already registered.');
       } else if (code === 'auth/weak-password') {
         setErrorMsg('पासवर्ड कम से कम 6 अक्षरों का होना चाहिए / Password must be at least 6 characters.');
+      } else if (code === 'auth/configuration-not-found') {
+        setErrorMsg('Firebase Authentication is not enabled yet in Firebase Console -> Authentication -> Get Started.');
       } else {
         setErrorMsg(err.message || 'Authentication failed.');
       }

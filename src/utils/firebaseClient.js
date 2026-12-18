@@ -26,27 +26,30 @@ const firebaseConfig = {
   apiKey:
     import.meta.env.VITE_FIREBASE_API_KEY ||
     import.meta.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-    '',
+    'AIzaSyARv8FG5x5WAstVdPO9OpQ9GC8VUcVdQFY',
   authDomain:
     import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
     import.meta.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ||
-    '',
+    'bharatvani-e3eb0.firebaseapp.com',
   projectId:
     import.meta.env.VITE_FIREBASE_PROJECT_ID ||
     import.meta.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
-    '',
+    'bharatvani-e3eb0',
   storageBucket:
     import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
     import.meta.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ||
-    '',
+    'bharatvani-e3eb0.firebasestorage.app',
   messagingSenderId:
     import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
     import.meta.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ||
-    '',
+    '885093419277',
   appId:
     import.meta.env.VITE_FIREBASE_APP_ID ||
     import.meta.env.NEXT_PUBLIC_FIREBASE_APP_ID ||
-    '',
+    '1:885093419277:web:36d745fddec813fc4b0844',
+  measurementId:
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID ||
+    'G-SHCSH8G6EB',
 };
 
 export const isFirebaseClientConfigured = () => {

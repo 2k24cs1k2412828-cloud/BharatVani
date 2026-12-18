@@ -223,6 +223,8 @@ export default function LandingPage({
         setAuthError('गलत ईमेल या पासवर्ड / Invalid email or password.');
       } else if (code === 'auth/email-already-in-use') {
         setAuthError('यह ईमेल पहले से पंजीकृत है। कृपया लॉग इन करें।');
+      } else if (code === 'auth/configuration-not-found') {
+        setAuthError('Please enable Email/Password & Google Sign-In in Firebase Console -> Authentication -> Sign-in method.');
       } else {
         setAuthError(err.message || 'Authentication error');
       }
