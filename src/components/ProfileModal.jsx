@@ -1,24 +1,28 @@
 import React, { useState } from 'react';
-import { 
-  X, 
-  User, 
-  MapPin, 
-  Compass, 
-  Mail, 
-  LogOut, 
-  Save, 
-  Bookmark, 
-  ShieldCheck, 
+import {
+  X,
+  User,
+  MapPin,
+  Compass,
+  Mail,
+  LogOut,
+  Save,
+  Bookmark,
   CheckCircle,
   AlertCircle,
   Sprout,
   GraduationCap,
   Briefcase,
   Shield,
-  Users
+  Users,
+  Globe,
+  Sparkles,
+  Clock,
+  BookOpen,
 } from 'lucide-react';
-import { supabase, isSupabaseClientConfigured } from '../utils/supabaseClient';
+import { isFirebaseClientConfigured, saveUserProfile, signOutFirebase } from '../utils/firebaseClient';
 import { INDIAN_STATES } from '../data/indianLocations';
+import { SUPPORTED_LANGUAGES } from '../utils/languages';
 
 const CITIZEN_ROLES = [
   { id: 'citizen', label: 'नागरिक / Citizen', icon: Users },
@@ -28,7 +32,29 @@ const CITIZEN_ROLES = [
   { id: 'professional', label: 'पेशेवर / Professional', icon: Briefcase },
 ];
 
-export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, onSignOut, bookmarkCount = 0 }) {
+const TOPIC_OPTIONS = [
+  { id: 'agriculture', label: '🌾 Agriculture' },
+  { id: 'economy', label: '📈 Economy' },
+  { id: 'technology', label: '💻 Tech & ISRO' },
+  { id: 'health', label: '🏥 Health' },
+  { id: 'environment', label: '🌍 Environment' },
+  { id: 'governance', label: '🏛️ Governance' },
+];
+
+export default function ProfileModal({
+  isOpen,
+  onClose,
+  user,
+  onUpdateProfile,
+  onSignOut,
+  bookmarkCount = 0,
+  lang = 'hi',
+  onChangeLang,
+  mode = 'kisan',
+  onChangeMode,
+  readingHistory = [],
+  onOpenArticle,
+}) {
   if (!isOpen || !user) return null;
 
   const meta = user.user_metadata || {};
@@ -36,11 +62,20 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
   const [selectedRole, setSelectedRole] = useState(meta.role || 'citizen');
   const [selectedState, setSelectedState] = useState(meta.state || 'Delhi');
   const [selectedDistrict, setSelectedDistrict] = useState(meta.district || 'New Delhi');
-  
+  const [selectedLang, setSelectedLang] = useState(meta.preferred_lang || lang || 'hi');
+  const [selectedMode, setSelectedMode] = useState(meta.reading_mode || mode || 'kisan');
+  const [selectedTopics, setSelectedTopics] = useState(meta.preferred_categories || ['agriculture', 'governance']);
+
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState({ type: '', text: '' });
 
   const currentDistricts = INDIAN_STATES.find((s) => s.state === selectedState)?.districts || [];
+
+  const toggleTopic = (topicId) => {
+    setSelectedTopics((prev) =>
+      prev.includes(topicId) ? prev.filter((id) => id !== topicId) : [...prev, topicId]
+    );
+  };
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -53,41 +88,36 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
       role: selectedRole,
       state: selectedState,
       district: selectedDistrict,
+      preferred_lang: selectedLang,
+      reading_mode: selectedMode,
+      preferred_categories: selectedTopics,
     };
 
     try {
-      if (isSupabaseClientConfigured() && supabase) {
-        const { error } = await supabase.auth.updateUser({
-          data: updatedMetadata,
+      if (isFirebaseClientConfigured() && user.uid) {
+        await saveUserProfile(user.uid, {
+          email: user.email,
+          fullName,
+          role: selectedRole,
+          state: selectedState,
+          district: selectedDistrict,
+          preferredLang: selectedLang,
+          readingMode: selectedMode,
+          preferredCategories: selectedTopics,
         });
-
-        if (error) throw error;
-
-        // Sync to public.profiles table safely
-        try {
-          await supabase.from('profiles').upsert({
-            id: user.id,
-            email: user.email,
-            full_name: fullName,
-            state: selectedState,
-            district: selectedDistrict,
-            updated_at: new Date().toISOString(),
-          });
-        } catch (profileErr) {
-          console.warn('Profile table sync warning:', profileErr);
-        }
       }
 
-      // Update local storage
       const updatedUser = {
         ...user,
         user_metadata: updatedMetadata,
       };
       localStorage.setItem('bharatvani_user', JSON.stringify(updatedUser));
-      
+
+      if (onChangeLang && selectedLang !== lang) onChangeLang(selectedLang);
+      if (onChangeMode && selectedMode !== mode) onChangeMode(selectedMode);
       if (onUpdateProfile) onUpdateProfile(updatedUser);
 
-      setStatusMsg({ type: 'success', text: 'प्रोफाइल सफलतापूर्वक अपडेट हुई! Profile updated.' });
+      setStatusMsg({ type: 'success', text: 'प्रोफाइल सफलतापूर्वक अपडेट हुई! Profile saved.' });
       setTimeout(() => {
         setStatusMsg({ type: '', text: '' });
       }, 2500);
@@ -100,34 +130,29 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
   };
 
   const handleLogout = async () => {
-    if (isSupabaseClientConfigured() && supabase) {
-      await supabase.auth.signOut();
-    }
-    localStorage.removeItem('bharatvani_user');
+    await signOutFirebase();
     if (onSignOut) onSignOut();
     onClose();
   };
 
   const initials = fullName
-    ? fullName.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase()
+    ? fullName.split(' ').map((n) => n[0]).join('').substring(0, 2).toUpperCase()
     : 'IN';
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="gov-auth-card"
+        style={{ maxWidth: '560px', maxHeight: '92vh', overflowY: 'auto' }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Tricolor Accent Ribbon */}
         <div className="tricolor-ribbon">
           <div className="tricolor-saffron" />
           <div className="tricolor-white" />
           <div className="tricolor-green" />
         </div>
 
-        {/* Header */}
         <div className="gov-auth-header">
-          {/* Close Button */}
           <button
             onClick={onClose}
             style={{
@@ -150,7 +175,6 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
             <X size={18} />
           </button>
 
-          {/* Citizen Avatar Initials */}
           <div
             style={{
               width: '64px',
@@ -179,69 +203,54 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
             <span>{user.email || 'citizen@bharatvani.gov.in'}</span>
           </div>
 
-          {/* Quick Badges */}
           <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '0.75rem', flexWrap: 'wrap' }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                background: 'var(--bg-card)',
-                border: '1px solid var(--border-color)',
-                color: 'var(--text-secondary)',
-                padding: '3px 8px',
-                borderRadius: 'var(--radius-sm)',
-                fontSize: '0.75rem',
-                fontWeight: '700',
-              }}
-            >
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              background: 'var(--bg-card)', border: '1px solid var(--border-color)',
+              color: 'var(--text-secondary)', padding: '3px 8px',
+              borderRadius: 'var(--radius-sm)', fontSize: '0.75rem', fontWeight: '700',
+            }}>
               <MapPin size={12} /> {selectedState || 'India'}
             </span>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                background: 'var(--gov-navy-light)',
-                border: '1px solid var(--gov-navy-border)',
-                color: 'var(--gov-navy)',
-                padding: '3px 8px',
-                borderRadius: 'var(--radius-sm)',
-                fontSize: '0.75rem',
-                fontWeight: '700',
-              }}
-            >
-              <Bookmark size={12} /> {bookmarkCount} Saved Articles
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              background: 'var(--gov-navy-light)', border: '1px solid var(--gov-navy-border)',
+              color: 'var(--gov-navy)', padding: '3px 8px',
+              borderRadius: 'var(--radius-sm)', fontSize: '0.75rem', fontWeight: '700',
+            }}>
+              <Bookmark size={12} /> {bookmarkCount} Saved
+            </span>
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              background: 'var(--gov-green-bg)', border: '1px solid var(--gov-green-border)',
+              color: 'var(--gov-green)', padding: '3px 8px',
+              borderRadius: 'var(--radius-sm)', fontSize: '0.75rem', fontWeight: '700',
+            }}>
+              <BookOpen size={12} /> {readingHistory.length} Read
             </span>
           </div>
         </div>
 
-        {/* Body Content */}
         <div className="gov-auth-body">
-          {/* Status Alerts */}
           {statusMsg.text && (
-            <div
-              style={{
-                padding: '0.65rem 0.85rem',
-                borderRadius: 'var(--radius-sm)',
-                background: statusMsg.type === 'success' ? '#dcfce7' : '#fee2e2',
-                color: statusMsg.type === 'success' ? '#166534' : '#991b1b',
-                border: `1px solid ${statusMsg.type === 'success' ? '#86efac' : '#fca5a5'}`,
-                fontSize: '0.8rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                marginBottom: '1rem',
-              }}
-            >
+            <div style={{
+              padding: '0.65rem 0.85rem',
+              borderRadius: 'var(--radius-sm)',
+              background: statusMsg.type === 'success' ? '#dcfce7' : '#fee2e2',
+              color: statusMsg.type === 'success' ? '#166534' : '#991b1b',
+              border: `1px solid ${statusMsg.type === 'success' ? '#86efac' : '#fca5a5'}`,
+              fontSize: '0.8rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              marginBottom: '1rem',
+            }}>
               {statusMsg.type === 'success' ? <CheckCircle size={15} /> : <AlertCircle size={15} />}
               <span>{statusMsg.text}</span>
             </div>
           )}
 
-          {/* Profile Edit Form */}
           <form onSubmit={handleSave}>
-            {/* Full Name */}
             <div className="gov-form-group">
               <label className="gov-form-label">
                 <span>पूरा नाम / Full Name</span>
@@ -254,6 +263,29 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                 />
+              </div>
+            </div>
+
+            {/* Preferred Single Language */}
+            <div className="gov-form-group">
+              <label className="gov-form-label">
+                <Globe size={13} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} />
+                <span>समाचार भाषा / Preferred Single Language</span>
+              </label>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {SUPPORTED_LANGUAGES.map((item) => {
+                  const isActive = selectedLang === item.code;
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      onClick={() => setSelectedLang(item.code)}
+                      className={`gov-role-pill-btn ${isActive ? 'active' : ''}`}
+                    >
+                      <span>{item.name}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -278,6 +310,52 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Preferred Topics for Personalized "For You" Feed */}
+            <div className="gov-form-group">
+              <label className="gov-form-label">
+                <Sparkles size={13} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} />
+                <span>पसंदीदा विषय (For You फ़ीड) / Personalized Topics</span>
+              </label>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {TOPIC_OPTIONS.map((topic) => {
+                  const isActive = selectedTopics.includes(topic.id);
+                  return (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => toggleTopic(topic.id)}
+                      className={`gov-role-pill-btn ${isActive ? 'active' : ''}`}
+                    >
+                      <span>{topic.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Default Reading Mode */}
+            <div className="gov-form-group">
+              <label className="gov-form-label">
+                <span>पठन शैली / Default Reading Mode</span>
+              </label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMode('kisan')}
+                  className={`gov-role-pill-btn ${selectedMode === 'kisan' ? 'active' : ''}`}
+                >
+                  🌾 Kisan / Easy Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMode('pro')}
+                  className={`gov-role-pill-btn ${selectedMode === 'pro' ? 'active' : ''}`}
+                >
+                  💻 Engineer / Pro Mode
+                </button>
               </div>
             </div>
 
@@ -328,7 +406,6 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
               </div>
             </div>
 
-            {/* Save Button */}
             <button
               type="submit"
               disabled={saving}
@@ -346,11 +423,48 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateProfile, o
               }}
             >
               <Save size={16} />
-              <span>{saving ? 'सहेज रहे हैं...' : 'बदलाव सहेजें / Save Changes'}</span>
+              <span>{saving ? 'सहेज रहे हैं...' : 'बदलाव सहेजें / Save Preferences'}</span>
             </button>
           </form>
 
-          {/* Logout Option */}
+          {/* Recently Read History */}
+          {readingHistory.length > 0 && (
+            <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '1.25rem', paddingTop: '1rem' }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: '800', color: 'var(--text-secondary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <Clock size={13} />
+                <span>हाल ही में पढ़े गए समाचार / Recently Read ({readingHistory.length})</span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '140px', overflowY: 'auto' }}>
+                {readingHistory.slice(0, 5).map((item, idx) => (
+                  <button
+                    key={item.id || idx}
+                    type="button"
+                    onClick={() => {
+                      if (onOpenArticle) {
+                        onOpenArticle(item);
+                        onClose();
+                      }
+                    }}
+                    style={{
+                      textAlign: 'left',
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '0.45rem 0.65rem',
+                      fontSize: '0.78rem',
+                      color: 'var(--text-primary)',
+                      cursor: 'pointer',
+                      fontWeight: '600',
+                    }}
+                  >
+                    {item.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Logout */}
           <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '1.25rem', paddingTop: '1rem' }}>
             <button
               type="button"

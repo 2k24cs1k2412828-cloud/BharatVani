@@ -1,11 +1,14 @@
 import { SUPPORTED_LANG_CODES } from '../server/languages.js';
+import { getDatabaseStats } from '../server/dbService.js';
 
-export default function handler(req, res) {
+export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
+  const dbStats = await getDatabaseStats();
   res.status(200).json({
     status: 'online',
     timestamp: new Date().toISOString(),
-    service: 'BharatVani PIB Live & Archive News Engine (Vercel Serverless)',
+    service: 'BharatVani PIB Live & Archive News Engine (Firebase + Vercel Serverless)',
+    database: dbStats,
     languages: SUPPORTED_LANG_CODES,
     endpoints: [
       '/api/news',

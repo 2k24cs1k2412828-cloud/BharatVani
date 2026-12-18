@@ -1,13 +1,14 @@
 import React from 'react';
-import { 
-  Layers, 
-  Sprout, 
-  Cpu, 
-  TrendingUp, 
-  HeartPulse, 
-  TreePine, 
+import {
+  Layers,
+  Sprout,
+  Cpu,
+  TrendingUp,
+  HeartPulse,
+  TreePine,
   Landmark,
-  Bookmark
+  Bookmark,
+  Sparkles,
 } from 'lucide-react';
 import { getTranslation } from '../translations';
 
@@ -27,6 +28,8 @@ export default function CategoryPills({
   counts = {},
   lang,
   bookmarkCount = 0,
+  forYouCount = 0,
+  hasPersonalization = false,
 }) {
   const t = getTranslation(lang);
 
@@ -42,6 +45,43 @@ export default function CategoryPills({
       scrollbarWidth: 'none',
       msOverflowStyle: 'none',
     }}>
+      {/* Personalized "For You" Tab */}
+      {hasPersonalization && (
+        <button
+          onClick={() => setActiveCategory('for_you')}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.45rem',
+            padding: '0.55rem 0.95rem',
+            borderRadius: 'var(--radius-sm)',
+            fontSize: '0.86rem',
+            fontWeight: activeCategory === 'for_you' ? '700' : '600',
+            color: activeCategory === 'for_you' ? '#ffffff' : 'var(--gov-navy)',
+            background: activeCategory === 'for_you' ? 'var(--gov-navy)' : 'var(--gov-navy-light)',
+            border: `1px solid var(--gov-navy-border)`,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+            transition: 'all var(--transition-fast)',
+          }}
+        >
+          <Sparkles size={14} />
+          <span>{lang === 'hi' ? 'आपके लिए (For You)' : 'For You'}</span>
+          {forYouCount > 0 && (
+            <span style={{
+              fontSize: '0.72rem',
+              padding: '0.1rem 0.4rem',
+              borderRadius: 'var(--radius-sm)',
+              background: activeCategory === 'for_you' ? 'rgba(255,255,255,0.2)' : 'var(--bg-card)',
+              color: activeCategory === 'for_you' ? '#ffffff' : 'var(--gov-navy)',
+              fontWeight: '700',
+            }}>
+              {forYouCount}
+            </span>
+          )}
+        </button>
+      )}
+
       {CATEGORIES_CONFIG.map((cat) => {
         const IconComponent = cat.icon;
         const isActive = activeCategory === cat.key;
@@ -104,7 +144,7 @@ export default function CategoryPills({
           transition: 'all var(--transition-fast)',
         }}
       >
-        <Bookmark size={14} fill={bookmarkCount > 0 ? "currentColor" : "none"} />
+        <Bookmark size={14} fill={bookmarkCount > 0 ? 'currentColor' : 'none'} />
         <span>{t.categories.bookmarks}</span>
         {bookmarkCount > 0 && (
           <span style={{

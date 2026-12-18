@@ -45,7 +45,7 @@ export default function LanguageSelectionModal({ currentLang, onSelectLanguage, 
     >
       <div
         className="gov-auth-card"
-        style={{ maxWidth: '620px' }}
+        style={{ maxWidth: '520px' }}
       >
         {/* Tricolor Accent Ribbon */}
         <div className="tricolor-ribbon">
@@ -82,15 +82,7 @@ export default function LanguageSelectionModal({ currentLang, onSelectLanguage, 
 
         {/* Body Options */}
         <div className="gov-auth-body">
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))',
-            gap: '8px',
-            marginBottom: '1.25rem',
-            maxHeight: '380px',
-            overflowY: 'auto',
-            paddingRight: '4px',
-          }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '1.25rem' }}>
             {SUPPORTED_LANGUAGES.map((langItem) => {
               const isSelected = selected === langItem.code;
               return (

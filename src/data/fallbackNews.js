@@ -516,8 +516,8 @@ export const FALLBACK_NEWS_BY_LANG = {
 };
 
 export function getFallbackNews(lang = 'hi') {
-  const safeLang = ['hi', 'en', 'bn', 'mr', 'ta', 'te', 'gu', 'kn', 'ml', 'pa', 'ur'].includes(lang) ? lang : 'hi';
-  return (FALLBACK_NEWS_BY_LANG[safeLang] || FALLBACK_NEWS_BY_LANG['en'] || FALLBACK_NEWS_BY_LANG['hi']).map((item) => ({
+  const safeLang = ['hi', 'en', 'ta', 'te', 'gu'].includes(lang) ? lang : 'hi';
+  return (FALLBACK_NEWS_BY_LANG[safeLang] || FALLBACK_NEWS_BY_LANG['hi']).map((item) => ({
     ...item,
     lang: safeLang,
   }));

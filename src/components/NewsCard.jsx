@@ -112,9 +112,12 @@ export default function NewsCard({
               <Building2 size={13} />
               <span>{article.ministry || (lang === 'hi' ? 'भारत सरकार' : 'Govt of India')}</span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              <Calendar size={13} />
-              <span>{article.pubDate ? new Date(article.pubDate).toLocaleDateString(lang === 'hi' ? 'hi-IN' : 'en-US', { day: 'numeric', month: 'short' }) : ''}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                <Calendar size={13} />
+                <span>{article.dateKey || (article.pubDate ? new Date(article.pubDate).toLocaleDateString(lang === 'hi' ? 'hi-IN' : 'en-US', { day: 'numeric', month: 'short' }) : '')}</span>
+              </div>
+              <span style={{ fontSize: '0.72rem', opacity: 0.75 }}>• ~2m read</span>
             </div>
           </div>
 

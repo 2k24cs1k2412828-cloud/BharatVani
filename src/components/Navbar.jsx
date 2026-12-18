@@ -210,14 +210,14 @@ export default function Navbar({
                 size={13}
                 onClick={onOpenLanguageModal}
                 style={{ color: 'var(--gov-navy)', margin: '0 2px 0 5px', flexShrink: 0, cursor: 'pointer' }}
-                title="Change Language (11 Indian Languages)"
+                title="Change Language (One Language at a Time)"
               />
-              {SUPPORTED_LANGUAGES.slice(0, 4).map((item) => (
+              {SUPPORTED_LANGUAGES.map((item) => (
                 <button
                   key={item.code}
                   onClick={() => setLang(item.code)}
                   style={{
-                    padding: '0.28rem 0.45rem',
+                    padding: '0.28rem 0.48rem',
                     fontSize: '0.76rem',
                     fontWeight: lang === item.code ? '700' : '500',
                     color: lang === item.code ? '#ffffff' : 'var(--text-secondary)',
@@ -230,28 +230,6 @@ export default function Navbar({
                   {item.name}
                 </button>
               ))}
-              <select
-                value={lang}
-                onChange={(e) => setLang(e.target.value)}
-                aria-label="Select Indian Language"
-                style={{
-                  padding: '0.25rem 0.35rem',
-                  fontSize: '0.74rem',
-                  fontWeight: '700',
-                  color: 'var(--gov-navy)',
-                  background: 'transparent',
-                  border: 'none',
-                  borderLeft: '1px solid var(--border-color)',
-                  cursor: 'pointer',
-                  outline: 'none',
-                }}
-              >
-                {SUPPORTED_LANGUAGES.map((item) => (
-                  <option key={item.code} value={item.code}>
-                    {item.name} ({item.englishName})
-                  </option>
-                ))}
-              </select>
             </div>
 
             {/* Reading Mode Switcher (Kisan / Pro) */}

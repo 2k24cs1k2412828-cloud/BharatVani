@@ -1,7 +1,7 @@
 import { summarizeFullArticle, summarizeArticlesBatch } from '../../server/geminiService.js';
 import { fetchArticleDetail } from '../../server/scraper.js';
 import { getSafeLang } from '../../server/languages.js';
-import { isSupabaseConfigured } from '../../server/supabaseClient.js';
+import { isFirebaseConfigured } from '../../server/firebaseClient.js';
 import { getArticleById, upsertArticles } from '../../server/dbService.js';
 
 export default async function handler(req, res) {
@@ -26,7 +26,6 @@ export default async function handler(req, res) {
     const safeLang = getSafeLang(lang || article?.lang);
     const keyToUse = process.env.GEMINI_API_KEY || apiKey;
 
-    // Mode 1: Single article full-text summary
     if (article) {
       const prid = String(article.prid || article.id || '').split('_')[0];
       let target = { ...article, lang: safeLang };
@@ -36,7 +35,7 @@ export default async function handler(req, res) {
         (target.fullText && target.fullText.length > 150);
 
       if (!hasFullBody && prid) {
-        if (isSupabaseConfigured()) {
+        if (isFirebaseConfigured()) {
           const dbArt = await getArticleById(prid, safeLang);
           if (dbArt && (dbArt.paragraphs?.length > 0 || dbArt.fullText?.length > 120)) {
             target = { ...target, ...dbArt, lang: safeLang };
@@ -45,21 +44,20 @@ export default async function handler(req, res) {
         if ((!target.paragraphs || target.paragraphs.length <= 1) && (!target.fullText || target.fullText.length <= 120)) {
           try {
             const detail = await fetchArticleDetail(prid, safeLang);
-            if (detail) {
-              target = { ...target, ...detail, lang: safeLang };
-            }
+            if (detail) target = { ...target, ...detail, lang: safeLang };
           } catch {}
         }
       }
 
       const summaryResult = await summarizeFullArticle(target, keyToUse, safeLang);
-      if (isSupabaseConfigured() && prid) {
+      if (isFirebaseConfigured() && prid) {
         upsertArticles([{
           ...target,
           prid,
           id: `${prid}_${safeLang}`,
           lang: safeLang,
           description: summaryResult.wholeSummary,
+          wholeSummary: summaryResult.wholeSummary,
           keyTakeaways: summaryResult.keyTakeaways,
         }]).catch(() => {});
       }
@@ -75,14 +73,12 @@ export default async function handler(req, res) {
       });
     }
 
-    // Mode 2: Batch summarize ALL news cards in feed
     if (Array.isArray(articles) && articles.length > 0) {
-      // Enrich up to 12 articles in parallel with full text if missing, then batch summarize all
       const enrichedInput = await Promise.all(
         articles.map(async (art) => {
           const prid = String(art.prid || art.id || '').split('_')[0];
           if (art.fullText && art.fullText.length > 120) return art;
-          if (isSupabaseConfigured() && prid) {
+          if (isFirebaseConfigured() && prid) {
             try {
               const dbArt = await getArticleById(prid, safeLang);
               if (dbArt && (dbArt.fullText?.length > 120 || dbArt.paragraphs?.length > 0)) {
@@ -94,7 +90,6 @@ export default async function handler(req, res) {
         })
       );
 
-      // Scrape full PIB details in small batches for any articles still missing full text (so summary covers whole article!)
       const needDetail = enrichedInput.filter((a) => (!a.fullText || a.fullText.length <= 120) && (!a.paragraphs || a.paragraphs.length <= 1));
       const CONCURRENCY = 5;
       for (let i = 0; i < needDetail.length; i += CONCURRENCY) {
@@ -118,8 +113,7 @@ export default async function handler(req, res) {
 
       const summaries = await summarizeArticlesBatch(enrichedInput, keyToUse, safeLang);
 
-      // Persist enriched summaries back to Supabase
-      if (isSupabaseConfigured()) {
+      if (isFirebaseConfigured()) {
         const toSave = enrichedInput.map((a) => {
           const s = summaries.find((x) => x.id === (a.id || a.prid) || x.prid === a.prid);
           const prid = String(a.prid || a.id || '').split('_')[0];
@@ -129,6 +123,7 @@ export default async function handler(req, res) {
             prid,
             lang: safeLang,
             description: s?.wholeSummary || a.description,
+            wholeSummary: s?.wholeSummary || a.wholeSummary,
             keyTakeaways: s?.keyTakeaways || a.keyTakeaways,
           };
         });

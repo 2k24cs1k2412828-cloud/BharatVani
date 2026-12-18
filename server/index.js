@@ -6,11 +6,12 @@ import https from 'https';
 import { fetchPibFeed, fetchArticleDetail } from './scraper.js';
 import { generateGeminiStoryboard, summarizeFullArticle, summarizeArticlesBatch } from './geminiService.js';
 import { extractAndVerifyFacts } from './factEngine.js';
-import { isSupabaseConfigured } from './supabaseClient.js';
+import { isFirebaseConfigured } from './firebaseClient.js';
 import { getLangMeta, getSafeLang, SUPPORTED_LANG_CODES } from './languages.js';
 import {
   upsertArticles,
   getArticles as getDbArticles,
+  getAvailableArchiveDates,
   getArticleById,
   saveArticleDetail,
   getFactReport,
@@ -18,6 +19,7 @@ import {
   getStoryboard,
   saveStoryboard,
   getDatabaseStats,
+  toDateKey,
 } from './dbService.js';
 
 const app = express();
@@ -38,7 +40,7 @@ app.get('/api/health', async (req, res) => {
   });
 });
 
-// API: Get PIB Feed with filters + Supabase persistence
+// API: Get PIB Feed with filters + Firebase Firestore persistence & date archive
 app.get('/api/news', async (req, res) => {
   try {
     const lang = getSafeLang(req.query.lang);
@@ -46,55 +48,65 @@ app.get('/api/news', async (req, res) => {
     const search = (req.query.search || '').trim().toLowerCase();
     const force = req.query.force === 'true';
     const useArchive = req.query.archive === 'true';
+    const date = (req.query.date || '').trim();
+    const todayKey = toDateKey(new Date());
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const offset = (page - 1) * limit;
 
-    // If historical archive mode requested and Supabase is configured
-    if (useArchive && isSupabaseConfigured()) {
+    // If historical date or archive mode requested and Firebase is configured
+    if (((date && date !== todayKey) || useArchive) && isFirebaseConfigured()) {
       const dbResult = await getDbArticles({
         lang,
         category,
         search,
         limit,
         offset,
+        date: date || null,
         dateFrom: req.query.dateFrom,
         dateTo: req.query.dateTo,
       });
+      const availableDates = await getAvailableArchiveDates(lang);
 
-      if (dbResult && dbResult.articles.length > 0) {
-        return res.json({
-          success: true,
-          count: dbResult.articles.length,
-          total: dbResult.total,
-          page,
-          limit,
-          lang,
-          category,
-          source: 'supabase_archive',
-          data: dbResult.articles,
-        });
-      }
+      return res.json({
+        success: true,
+        count: dbResult?.articles?.length || 0,
+        total: dbResult?.total || 0,
+        page,
+        limit,
+        lang,
+        category,
+        date: date || 'all',
+        availableDates,
+        source: 'firebase_archive',
+        data: dbResult?.articles || [],
+      });
     }
 
     // Default live scrape feed
-    const articles = await fetchPibFeed(lang, force);
+    let articles = await fetchPibFeed(lang, force);
+    articles = (articles || []).map((a) => ({
+      ...a,
+      dateKey: a.dateKey || toDateKey(a.pubDate || new Date()),
+    }));
 
-    // Persist scraped articles to Supabase in the background
-    if (isSupabaseConfigured() && articles && articles.length > 0) {
+    let availableDates = [todayKey];
+
+    // Persist scraped articles to Firebase Firestore in the background
+    if (isFirebaseConfigured() && articles && articles.length > 0) {
       upsertArticles(articles).catch((err) =>
-        console.warn('Background Supabase article sync error:', err.message)
+        console.warn('Background Firebase article sync error:', err.message)
       );
+      availableDates = await getAvailableArchiveDates(lang);
+      if (!availableDates.includes(todayKey)) availableDates.unshift(todayKey);
     }
 
     let filtered = articles;
 
-    // Filter by category
     if (category && category !== 'all') {
       filtered = filtered.filter((a) => a.category === category);
     }
 
-    // Filter by search query
     if (search) {
       filtered = filtered.filter(
         (a) =>
@@ -108,9 +120,11 @@ app.get('/api/news', async (req, res) => {
       success: true,
       count: filtered.length,
       total: articles.length,
-      lang: lang,
-      category: category,
-      dbSynced: isSupabaseConfigured(),
+      lang,
+      category,
+      date: date || todayKey,
+      availableDates,
+      dbSynced: isFirebaseConfigured(),
       lastUpdated: new Date().toISOString(),
       data: filtered,
     });
@@ -180,7 +194,7 @@ app.get('/api/news/archive', async (req, res) => {
   }
 });
 
-// API: Get Full Article Detail (Checks Supabase Full-Text Archive First)
+// API: Get Full Article Detail (Checks Firebase Full-Text Archive First)
 app.get('/api/news/detail', async (req, res) => {
   try {
     const prid = req.query.prid || req.query.id;
@@ -193,13 +207,13 @@ app.get('/api/news/detail', async (req, res) => {
       });
     }
 
-    // 1. If stored in Supabase with full paragraphs/text, serve immediately from archive
-    if (isSupabaseConfigured()) {
+    // 1. If stored in Firebase Firestore with full paragraphs/text, serve immediately from archive
+    if (isFirebaseConfigured()) {
       const dbArticle = await getArticleById(prid, lang);
       if (dbArticle && dbArticle.paragraphs && dbArticle.paragraphs.length > 0) {
         return res.json({
           success: true,
-          source: 'supabase_archive',
+          source: 'firebase_archive',
           data: dbArticle,
         });
       }
@@ -208,10 +222,10 @@ app.get('/api/news/detail', async (req, res) => {
     // 2. Otherwise scrape from live PIB
     const detail = await fetchArticleDetail(prid, lang);
 
-    // Save detailed paragraphs & takeaways to Supabase if configured
-    if (isSupabaseConfigured() && detail) {
+    // Save detailed paragraphs & takeaways to Firebase if configured
+    if (isFirebaseConfigured() && detail) {
       saveArticleDetail(prid, lang, detail).catch((err) =>
-        console.warn('Background Supabase saveArticleDetail error:', err.message)
+        console.warn('Background Firebase saveArticleDetail error:', err.message)
       );
     }
 
@@ -270,7 +284,7 @@ app.post('/api/news/summarize', async (req, res) => {
       }
 
       const summaries = await summarizeArticlesBatch(articles, keyToUse, safeLang);
-      if (isSupabaseConfigured()) {
+      if (isFirebaseConfigured()) {
         const toSave = articles.map((a) => {
           const s = summaries.find((x) => x.id === (a.id || a.prid) || x.prid === a.prid);
           const prid = String(a.prid || a.id || '').split('_')[0];
@@ -280,6 +294,7 @@ app.post('/api/news/summarize', async (req, res) => {
             prid,
             lang: safeLang,
             description: s?.wholeSummary || a.description,
+            wholeSummary: s?.wholeSummary || a.wholeSummary,
             keyTakeaways: s?.keyTakeaways || a.keyTakeaways,
           };
         });
@@ -310,8 +325,8 @@ app.post('/api/ai/storyboard', async (req, res) => {
     const language = getSafeLang(lang || article.lang);
     const prid = String(article.prid || article.id || '').split('_')[0];
 
-    // Check Supabase Cache first to save Gemini quotas & time
-    if (!force && isSupabaseConfigured() && prid) {
+    // Check Firebase Cache first to save Gemini quotas & time
+    if (!force && isFirebaseConfigured() && prid) {
       const cachedStoryboard = await getStoryboard(prid, language);
       if (cachedStoryboard && Array.isArray(cachedStoryboard.scenes) && cachedStoryboard.scenes.length > 0) {
         const dbArt = await getArticleById(prid, language);
@@ -325,11 +340,11 @@ app.post('/api/ai/storyboard', async (req, res) => {
       }
     }
 
-    // Ensure full text from Supabase archive or live PIB is available
+    // Ensure full text from Firebase archive or live PIB is available
     let targetArticle = { ...article, lang: language };
     const hasFull = (Array.isArray(targetArticle.paragraphs) && targetArticle.paragraphs.length > 1) || (targetArticle.fullText && targetArticle.fullText.length > 150);
     if (!hasFull && prid) {
-      if (isSupabaseConfigured()) {
+      if (isFirebaseConfigured()) {
         const dbArticle = await getArticleById(prid, language);
         if (dbArticle && (dbArticle.paragraphs?.length > 0 || dbArticle.fullText?.length > 120)) {
           targetArticle = { ...targetArticle, ...dbArticle, lang: language };
@@ -347,7 +362,7 @@ app.post('/api/ai/storyboard', async (req, res) => {
               fullText: detail.fullText || (detail.paragraphs || []).join('\n\n'),
               keyTakeaways: detail.keyTakeaways?.length ? detail.keyTakeaways : targetArticle.keyTakeaways,
             };
-            if (isSupabaseConfigured()) saveArticleDetail(prid, language, detail).catch(() => {});
+            if (isFirebaseConfigured()) saveArticleDetail(prid, language, detail).catch(() => {});
           }
         } catch {}
       }
@@ -356,18 +371,19 @@ app.post('/api/ai/storyboard', async (req, res) => {
     const keyToUse = process.env.GEMINI_API_KEY || apiKey;
     const storyboard = await generateGeminiStoryboard(targetArticle, keyToUse, language);
 
-    // Persist to Supabase in background
-    if (isSupabaseConfigured() && prid && storyboard) {
+    // Persist to Firebase in background
+    if (isFirebaseConfigured() && prid && storyboard) {
       upsertArticles([{
         ...targetArticle,
         prid,
         id: `${prid}_${language}`,
         lang: language,
         description: storyboard.wholeSummary || targetArticle.description,
+        wholeSummary: storyboard.wholeSummary || targetArticle.wholeSummary,
         keyTakeaways: storyboard.keyTakeaways || targetArticle.keyTakeaways,
       }])
         .then(() => saveStoryboard(prid, language, storyboard))
-        .catch((err) => console.warn('Supabase saveStoryboard cache error:', err.message));
+        .catch((err) => console.warn('Firebase saveStoryboard cache error:', err.message));
     }
 
     res.json({
@@ -400,8 +416,8 @@ app.post('/api/news/factcheck', async (req, res) => {
     const language = getSafeLang(lang || article.lang);
     const articleId = article.id || article.prid;
 
-    // Check Supabase Cache first
-    if (isSupabaseConfigured() && articleId) {
+    // Check Firebase Cache first
+    if (isFirebaseConfigured() && articleId) {
       const cachedReport = await getFactReport(articleId, language);
       if (cachedReport) {
         return res.json({
@@ -418,10 +434,10 @@ app.post('/api/news/factcheck', async (req, res) => {
       lang: language,
     });
 
-    // Save verified report to Supabase
-    if (isSupabaseConfigured() && articleId && factReport) {
+    // Save verified report to Firebase
+    if (isFirebaseConfigured() && articleId && factReport) {
       saveFactReport(articleId, language, factReport).catch((err) =>
-        console.warn('Supabase saveFactReport error:', err.message)
+        console.warn('Firebase saveFactReport error:', err.message)
       );
     }
 

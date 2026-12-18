@@ -1,7 +1,7 @@
 import { fetchArticleDetail } from '../../server/scraper.js';
 import { getFallbackNews } from '../../src/data/fallbackNews.js';
 import { getArticleById, saveArticleDetail } from '../../server/dbService.js';
-import { isSupabaseConfigured } from '../../server/supabaseClient.js';
+import { isFirebaseConfigured } from '../../server/firebaseClient.js';
 import { getSafeLang } from '../../server/languages.js';
 
 export default async function handler(req, res) {
@@ -29,8 +29,8 @@ export default async function handler(req, res) {
 
     let detail = null;
 
-    // 1. Try retrieving from Supabase historical full-text archive
-    if (isSupabaseConfigured()) {
+    // 1. Try retrieving from Firebase Firestore historical full-text archive
+    if (isFirebaseConfigured()) {
       try {
         const dbArticle = await getArticleById(prid, lang);
         if (dbArticle && dbArticle.paragraphs && dbArticle.paragraphs.length > 0) {
@@ -45,7 +45,7 @@ export default async function handler(req, res) {
     if (!detail) {
       try {
         detail = await fetchArticleDetail(prid, lang);
-        if (detail && isSupabaseConfigured()) {
+        if (detail && isFirebaseConfigured()) {
           saveArticleDetail(prid, lang, detail).catch(() => {});
         }
       } catch (scrapeErr) {
@@ -72,7 +72,7 @@ export default async function handler(req, res) {
         };
       } else {
         detail = {
-          prid: prid,
+          prid,
           title: 'प्रेस विज्ञप्ति / Press Release',
           paragraphs: ['आधिकारिक प्रेस सूचना ब्यूरो विज्ञप्ति। Official PIB Press Release.'],
           keyTakeaways: ['आधिकारिक सरकारी प्रेस विज्ञप्ति।'],

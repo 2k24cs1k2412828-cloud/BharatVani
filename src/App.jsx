@@ -1,19 +1,13 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
-import { 
-  Sparkles, 
-  RotateCw, 
-  AlertCircle, 
-  BookmarkCheck, 
-  Inbox, 
-  Layers, 
-  CheckCircle,
+import {
+  RotateCw,
+  Inbox,
   Sprout,
   Terminal,
-  Volume2,
   Radio,
   X,
-  UserCheck
+  Calendar,
 } from 'lucide-react';
 
 import Navbar from './components/Navbar';
@@ -31,23 +25,21 @@ import LanguageSelectionModal from './components/LanguageSelectionModal';
 import AuthModal from './components/AuthModal';
 import ProfileModal from './components/ProfileModal';
 
-import { translations, getTranslation } from './translations';
+import { getTranslation } from './translations';
 import { speakFemaleVoice, stopAllSpeech, pauseSpeech, resumeSpeech } from './utils/voiceEngine';
-import { subscribeToLiveNews, supabase, isSupabaseClientConfigured, fetchArticlesDirectlyFromSupabase } from './utils/supabaseClient';
+import {
+  subscribeToLiveNews,
+  subscribeFirebaseAuth,
+  isFirebaseClientConfigured,
+  fetchArticlesFromFirebase,
+  saveUserProfile,
+} from './utils/firebaseClient';
 import { getFallbackNews } from './data/fallbackNews';
 import { getLangMeta } from './utils/languages';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
 export default function App() {
-  // Landing Page & Gateway State (First visit or toggled from Nav)
-  const [showLanding, setShowLanding] = useState(() => !localStorage.getItem('bharatvani_landing_seen'));
-  const [showLanguageOnboarding, setShowLanguageOnboarding] = useState(false);
-  const [showLanguageModal, setShowLanguageModal] = useState(false);
-
-  // Auth & Profile Modals
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [showProfileModal, setShowProfileModal] = useState(false);
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('bharatvani_user') || 'null');
@@ -56,27 +48,40 @@ export default function App() {
     }
   });
 
-  // App Settings persisted in localStorage
+  // Show Login/Signup + Language Portal first if user is not signed in yet
+  const [showLanding, setShowLanding] = useState(() => {
+    const hasUser = Boolean(localStorage.getItem('bharatvani_user'));
+    const seenGateway = Boolean(localStorage.getItem('bharatvani_landing_seen'));
+    return !hasUser && !seenGateway;
+  });
+
+  const [showLanguageModal, setShowLanguageModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+
+  // Single Active Language (one language at a time)
   const [lang, setLang] = useState(() => localStorage.getItem('pib_lang') || 'hi');
   const [theme, setTheme] = useState(() => localStorage.getItem('pib_theme') || 'light');
   const [mode, setMode] = useState(() => localStorage.getItem('pib_mode') || 'kisan');
   const [fontScale, setFontScale] = useState(() => parseFloat(localStorage.getItem('pib_font_scale') || '1'));
-  
+
   const [activeCategory, setActiveCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedDate, setSelectedDate] = useState(''); // '' = Today Live, 'all' = All Archive, 'YYYY-MM-DD' = Specific date
+  const [availableDates, setAvailableDates] = useState([]);
   const [articles, setArticles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  
+
   // Modals for news detail, video, fact-check
   const [selectedArticle, setSelectedArticle] = useState(null);
   const [videoArticle, setVideoArticle] = useState(null);
   const [factArticle, setFactArticle] = useState(null);
-  
-  // Real-time notification toast from Supabase
+
+  // Real-time notification toast from Firebase Firestore
   const [realtimeNotification, setRealtimeNotification] = useState(null);
 
-  // Bookmarks
+  // Bookmarks & Reading History
   const [bookmarks, setBookmarks] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('pib_bookmarks') || '[]');
@@ -85,7 +90,14 @@ export default function App() {
     }
   });
 
-  // Audio Speech Synthesis state
+  const [readingHistory, setReadingHistory] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('pib_reading_history') || '[]');
+    } catch {
+      return [];
+    }
+  });
+
   const [audioState, setAudioState] = useState({
     isPlaying: false,
     isPaused: false,
@@ -95,7 +107,7 @@ export default function App() {
 
   const t = getTranslation(lang);
 
-  // Sync settings to localStorage and HTML DOM
+  // Sync settings to localStorage & HTML DOM
   useEffect(() => {
     localStorage.setItem('pib_lang', lang);
     document.documentElement.setAttribute('lang', lang);
@@ -120,35 +132,76 @@ export default function App() {
     localStorage.setItem('pib_bookmarks', JSON.stringify(bookmarks));
   }, [bookmarks]);
 
-  // Listen to Supabase Auth State Changes
   useEffect(() => {
-    if (isSupabaseClientConfigured() && supabase) {
-      // Get initial session
-      supabase.auth.getUser().then(({ data: { user } }) => {
-        if (user) {
-          setCurrentUser(user);
-          localStorage.setItem('bharatvani_user', JSON.stringify(user));
-        }
-      });
+    localStorage.setItem('pib_reading_history', JSON.stringify(readingHistory));
+  }, [readingHistory]);
 
-      // Subscribe to login/logout events
-      const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-        if (session?.user) {
-          setCurrentUser(session.user);
-          localStorage.setItem('bharatvani_user', JSON.stringify(session.user));
-        } else if (event === 'SIGNED_OUT') {
-          setCurrentUser(null);
-          localStorage.removeItem('bharatvani_user');
-        }
-      });
+  // Keyboard Escape handler for smooth Newsroom UX
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (videoArticle) { stopAllSpeech(); setVideoArticle(null); }
+        else if (factArticle) setFactArticle(null);
+        else if (selectedArticle) setSelectedArticle(null);
+        else if (showProfileModal) setShowProfileModal(false);
+        else if (showLanguageModal) setShowLanguageModal(false);
+        else if (showAuthModal) setShowAuthModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [videoArticle, factArticle, selectedArticle, showProfileModal, showLanguageModal, showAuthModal]);
 
-      return () => {
-        subscription.unsubscribe();
-      };
-    }
+  // Listen to Firebase Auth State & Load Personalized Profile Preferences
+  useEffect(() => {
+    if (!isFirebaseClientConfigured()) return;
+
+    const unsubscribe = subscribeFirebaseAuth((user) => {
+      if (user) {
+        setCurrentUser(user);
+        localStorage.setItem('bharatvani_user', JSON.stringify(user));
+
+        const profile = user.profile || {};
+        if (profile.preferredLang && ['hi', 'en', 'ta', 'te', 'gu'].includes(profile.preferredLang)) {
+          setLang(profile.preferredLang);
+        }
+        if (profile.readingMode) {
+          setMode(profile.readingMode);
+        }
+        if (Array.isArray(profile.bookmarks) && profile.bookmarks.length > 0) {
+          setBookmarks(profile.bookmarks);
+        }
+        if (Array.isArray(profile.readingHistory) && profile.readingHistory.length > 0) {
+          setReadingHistory(profile.readingHistory);
+        }
+      }
+    });
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
-  // Background Batch Summarization: ensures ALL news items (not just first 5-6) get whole summaries
+  // Switch single active language and persist to Firebase User Profile if signed in
+  const handleLanguageChange = (newLang) => {
+    setLang(newLang);
+    if (currentUser) {
+      const updatedUser = {
+        ...currentUser,
+        user_metadata: {
+          ...currentUser.user_metadata,
+          preferred_lang: newLang,
+        },
+      };
+      setCurrentUser(updatedUser);
+      localStorage.setItem('bharatvani_user', JSON.stringify(updatedUser));
+      if (isFirebaseClientConfigured() && currentUser.uid) {
+        saveUserProfile(currentUser.uid, { preferredLang: newLang }).catch(() => {});
+      }
+    }
+  };
+
+  // Background Batch Summarization: ensures ALL news items get complete whole-article summaries
   const enrichArticleSummaries = async (articlesList = [], targetLang = 'hi') => {
     const needsSummary = articlesList.filter((a) => {
       const desc = a.description || '';
@@ -196,39 +249,55 @@ export default function App() {
     }
   };
 
-  // Fetch News Feed from API or Supabase or Fallback
-  const fetchNews = async (force = false) => {
+  // Fetch News Feed (supports Today Live, Specific Historical Date, or All Firebase Archive)
+  const fetchNews = async (force = false, dateOverride = selectedDate) => {
     if (force) setIsRefreshing(true);
     else setLoading(true);
 
     let loadedArticles = [];
+    const isHistorical = Boolean(dateOverride);
+    const params = new URLSearchParams({
+      lang,
+      force: String(force),
+    });
 
-    // 1. Attempt to fetch from Backend API (generous timeout for multilingual batch translation)
+    if (dateOverride === 'all') {
+      params.set('archive', 'true');
+    } else if (dateOverride) {
+      params.set('date', dateOverride);
+    }
+
+    // 1. Attempt to fetch from Backend / Serverless API
     try {
-      const res = await axios.get(`${API_BASE}/api/news?lang=${lang}&force=${force}`, {
+      const res = await axios.get(`${API_BASE}/api/news?${params.toString()}`, {
         timeout: 15000,
       });
-      if (res.data && res.data.success && Array.isArray(res.data.data) && res.data.data.length > 0) {
+      if (res.data && res.data.success && Array.isArray(res.data.data)) {
         loadedArticles = res.data.data;
+        if (Array.isArray(res.data.availableDates) && res.data.availableDates.length > 0) {
+          setAvailableDates(res.data.availableDates);
+        }
       }
     } catch (err) {
-      console.warn('Backend API unavailable, checking Supabase / fallback:', err.message);
+      console.warn('Backend API unavailable, checking Firebase / fallback:', err.message);
     }
 
-    // 2. If backend failed or empty, query Supabase directly
-    if (loadedArticles.length === 0) {
+    // 2. If backend failed or returned empty on historical date, query Firebase Firestore directly
+    if (loadedArticles.length === 0 && isFirebaseClientConfigured()) {
       try {
-        const dbArticles = await fetchArticlesDirectlyFromSupabase(lang);
-        if (dbArticles && dbArticles.length > 0) {
-          loadedArticles = dbArticles;
+        const fbArticles = await fetchArticlesFromFirebase(lang, {
+          date: dateOverride && dateOverride !== 'all' ? dateOverride : '',
+        });
+        if (fbArticles && fbArticles.length > 0) {
+          loadedArticles = fbArticles;
         }
       } catch (err) {
-        console.warn('Direct Supabase fetch failed:', err.message);
+        console.warn('Direct Firebase fetch failed:', err.message);
       }
     }
 
-    // 3. Fallback to rich bundled PIB news if both are unavailable
-    if (loadedArticles.length === 0) {
+    // 3. Only use bundled fallback on Live Today (if user explicitly picked a past date with 0 archived stories, show clean empty archive state)
+    if (loadedArticles.length === 0 && !isHistorical) {
       loadedArticles = getFallbackNews(lang);
     }
 
@@ -236,18 +305,19 @@ export default function App() {
     setLoading(false);
     setIsRefreshing(false);
 
-    // 4. Enrich ALL articles in background so every card & storyboard has a full summary
-    enrichArticleSummaries(loadedArticles, lang);
+    if (loadedArticles.length > 0) {
+      enrichArticleSummaries(loadedArticles, lang);
+    }
   };
 
   useEffect(() => {
-    fetchNews(false);
-  }, [lang]);
+    fetchNews(false, selectedDate);
+  }, [lang, selectedDate]);
 
-  // Real-time Supabase WebSocket Listener
+  // Real-time Firebase Firestore Listener for Live Incoming News
   useEffect(() => {
     const unsubscribe = subscribeToLiveNews((newArticle) => {
-      // Prepend to state if not duplicate
+      if (selectedDate && selectedDate !== newArticle.dateKey) return;
       setArticles((prev) => {
         if (prev.some((a) => a.id === newArticle.id || a.prid === newArticle.prid)) {
           return prev;
@@ -255,7 +325,6 @@ export default function App() {
         return [newArticle, ...prev];
       });
 
-      // Show live broadcast notification banner
       setRealtimeNotification({
         title: newArticle.title,
         article: newArticle,
@@ -266,27 +335,50 @@ export default function App() {
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [lang]);
+  }, [lang, selectedDate]);
 
-  // Landing Page -> Enter Main Live News View
   const handleExploreNews = () => {
     localStorage.setItem('bharatvani_landing_seen', 'true');
     setShowLanding(false);
   };
 
-  // Bookmarking Toggle
-  const toggleBookmark = (article) => {
-    setBookmarks((prev) => {
-      const exists = prev.some((b) => b.id === article.id);
-      if (exists) {
-        return prev.filter((b) => b.id !== article.id);
-      } else {
-        return [...prev, article];
+  // Open Article + Record into User Reading History (synced to Firebase)
+  const handleOpenArticle = (article) => {
+    setSelectedArticle(article);
+    if (!article) return;
+
+    setReadingHistory((prev) => {
+      const compact = {
+        id: article.id,
+        prid: article.prid,
+        title: article.title,
+        description: article.description,
+        category: article.category,
+        ministry: article.ministry,
+        lang: article.lang || lang,
+        pubDate: article.pubDate,
+        dateKey: article.dateKey,
+      };
+      const next = [compact, ...prev.filter((h) => h.id !== article.id)].slice(0, 20);
+      if (currentUser?.uid && isFirebaseClientConfigured()) {
+        saveUserProfile(currentUser.uid, { readingHistory: next }).catch(() => {});
       }
+      return next;
     });
   };
 
-  // Speech Synthesis Controller with Pure Female AI Voice
+  // Bookmarking Toggle (synced to Firebase User Profile)
+  const toggleBookmark = (article) => {
+    setBookmarks((prev) => {
+      const exists = prev.some((b) => b.id === article.id);
+      const next = exists ? prev.filter((b) => b.id !== article.id) : [...prev, article];
+      if (currentUser?.uid && isFirebaseClientConfigured()) {
+        saveUserProfile(currentUser.uid, { bookmarks: next }).catch(() => {});
+      }
+      return next;
+    });
+  };
+
   const stopAudio = () => {
     stopAllSpeech();
     setAudioState((prev) => ({
@@ -315,7 +407,7 @@ export default function App() {
 
     speakFemaleVoice({
       text: textToSpeak,
-      lang: lang,
+      lang,
       rate: audioState.rate,
       onEnd: () => {
         setAudioState((prev) => ({
@@ -365,7 +457,9 @@ export default function App() {
     setVideoArticle(article);
   };
 
-  // Category counts
+  const preferredTopics = currentUser?.user_metadata?.preferred_categories || [];
+  const hasPersonalization = Boolean(currentUser && preferredTopics.length > 0);
+
   const counts = useMemo(() => {
     const res = { all: articles.length };
     articles.forEach((a) => {
@@ -374,12 +468,18 @@ export default function App() {
     return res;
   }, [articles]);
 
-  // Filtered list based on active category & search query
+  const forYouCount = useMemo(() => {
+    if (!hasPersonalization) return 0;
+    return articles.filter((a) => preferredTopics.includes(a.category)).length;
+  }, [articles, hasPersonalization, preferredTopics]);
+
   const filteredArticles = useMemo(() => {
     let list = articles;
 
     if (activeCategory === 'bookmarks') {
       list = bookmarks;
+    } else if (activeCategory === 'for_you' && hasPersonalization) {
+      list = list.filter((a) => preferredTopics.includes(a.category));
     } else if (activeCategory !== 'all') {
       list = list.filter((a) => a.category === activeCategory);
     }
@@ -395,18 +495,17 @@ export default function App() {
     }
 
     return list;
-  }, [articles, bookmarks, activeCategory, searchQuery]);
+  }, [articles, bookmarks, activeCategory, searchQuery, hasPersonalization, preferredTopics]);
 
-  // Spotlight article
   const spotlightArticle = useMemo(() => {
-    if (articles.length > 0 && activeCategory === 'all' && !searchQuery) {
-      return articles[0];
+    if (filteredArticles.length > 0 && (activeCategory === 'all' || activeCategory === 'for_you') && !searchQuery) {
+      return filteredArticles[0];
     }
     return null;
-  }, [articles, activeCategory, searchQuery]);
+  }, [filteredArticles, activeCategory, searchQuery]);
 
   const gridArticles = useMemo(() => {
-    if (spotlightArticle && activeCategory === 'all' && !searchQuery) {
+    if (spotlightArticle && (activeCategory === 'all' || activeCategory === 'for_you') && !searchQuery) {
       return filteredArticles.slice(1);
     }
     return filteredArticles;
@@ -414,37 +513,27 @@ export default function App() {
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      {/* 2. Onboarding Language Selection Gateway */}
-      {showLanguageOnboarding && (
-        <LanguageSelectionModal
-          currentLang={lang}
-          onSelectLanguage={(l) => setLang(l)}
-          onComplete={handleLanguageOnboardingComplete}
-          isModal={true}
-        />
-      )}
-
-      {/* 3. Regular Language Switcher Modal */}
+      {/* Language Switcher Modal (5 Languages - One at a Time) */}
       {showLanguageModal && (
         <LanguageSelectionModal
           currentLang={lang}
-          onSelectLanguage={(l) => setLang(l)}
+          onSelectLanguage={handleLanguageChange}
           onComplete={() => setShowLanguageModal(false)}
           isModal={true}
         />
       )}
 
-      {/* 4. Top Sticky Navigation */}
+      {/* Top Sticky Navigation */}
       <Navbar
         lang={lang}
-        setLang={setLang}
+        setLang={handleLanguageChange}
         theme={theme}
         setTheme={setTheme}
         mode={mode}
         setMode={setMode}
         fontScale={fontScale}
         setFontScale={setFontScale}
-        onRefresh={() => fetchNews(true)}
+        onRefresh={() => fetchNews(true, selectedDate)}
         isRefreshing={isRefreshing}
         bookmarkCount={bookmarks.length}
         activeCategory={activeCategory}
@@ -456,214 +545,315 @@ export default function App() {
         onOpenLanding={() => setShowLanding(true)}
       />
 
-      {/* Main View: Either Official Landing Gateway OR Live News Feed */}
+      {/* Main View: Login/Signup + Language Portal First OR Interactive Newsroom */}
       {showLanding ? (
         <LandingPage
           lang={lang}
-          setLang={setLang}
+          setLang={handleLanguageChange}
           articles={articles}
           onExploreNews={handleExploreNews}
           onOpenAuth={() => setShowAuthModal(true)}
-          onOpenArticle={(art) => setSelectedArticle(art)}
+          onOpenArticle={handleOpenArticle}
           onPlayAudio={(art) => playAudio(art)}
           onWatchVideo={(art) => openVideoPlayer(art)}
           onOpenFactSheet={(art) => setFactArticle(art)}
           currentUser={currentUser}
-          onAuthSuccess={(u) => setCurrentUser(u)}
+          onAuthSuccess={(u) => {
+            setCurrentUser(u);
+            if (u?.user_metadata?.preferred_lang) {
+              setLang(u.user_metadata.preferred_lang);
+            }
+          }}
         />
       ) : (
         <>
+          {/* Live Breaking News Ticker Strip */}
+          {articles.length > 0 && (
+            <div style={{
+              background: 'var(--bg-secondary)',
+              borderBottom: '1px solid var(--border-color)',
+              padding: '0.4rem 1.25rem',
+              fontSize: '0.8rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.75rem',
+              overflow: 'hidden',
+            }}>
+              <span style={{
+                background: '#b91c1c',
+                color: '#fff',
+                fontWeight: '800',
+                fontSize: '0.68rem',
+                padding: '2px 7px',
+                borderRadius: '3px',
+                textTransform: 'uppercase',
+                flexShrink: 0,
+              }}>
+                {t.headlineBadge || 'HEADLINES'}
+              </span>
+              <div style={{
+                display: 'flex',
+                gap: '1.5rem',
+                overflowX: 'auto',
+                whiteSpace: 'nowrap',
+                scrollbarWidth: 'none',
+              }}>
+                {articles.slice(0, 5).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleOpenArticle(item)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--text-primary)',
+                      fontWeight: '600',
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    • {item.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Real-time Live PIB Press Release Toast Banner */}
           {realtimeNotification && (
-        <div style={{
-          background: 'linear-gradient(135deg, #1e3c72 0%, #2a5298 100%)',
-          color: '#ffffff',
-          padding: '0.65rem 1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-          animation: 'slideDown 0.3s ease',
-          fontSize: '0.88rem',
-          zIndex: 90,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flex: 1, overflow: 'hidden' }}>
-            <span style={{
-              display: 'inline-flex',
+            <div style={{
+              background: 'linear-gradient(135deg, #1e3c72 0%, #2a5298 100%)',
+              color: '#ffffff',
+              padding: '0.65rem 1.25rem',
+              display: 'flex',
               alignItems: 'center',
-              gap: '4px',
-              background: '#ef4444',
-              color: '#fff',
-              fontSize: '0.72rem',
-              fontWeight: 800,
-              padding: '2px 8px',
-              borderRadius: '999px',
-              textTransform: 'uppercase',
-              letterSpacing: '0.5px'
+              justifyContent: 'space-between',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+              fontSize: '0.88rem',
+              zIndex: 90,
             }}>
-              <Radio size={12} style={{ animation: 'pulse 1.5s infinite' }} /> LIVE
-            </span>
-            <span style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {lang === 'hi' ? 'ताज़ा विज्ञप्ति:' : 'New Release:'} {realtimeNotification.title}
-            </span>
-          </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flex: 1, overflow: 'hidden' }}>
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  background: '#ef4444',
+                  color: '#fff',
+                  fontSize: '0.72rem',
+                  fontWeight: 800,
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  textTransform: 'uppercase',
+                }}>
+                  <Radio size={12} /> LIVE
+                </span>
+                <span style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {lang === 'hi' ? 'ताज़ा विज्ञप्ति:' : 'New Release:'} {realtimeNotification.title}
+                </span>
+              </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
-            <button
-              onClick={() => {
-                setSelectedArticle(realtimeNotification.article);
-                setRealtimeNotification(null);
-              }}
-              style={{
-                background: '#ffffff',
-                color: '#1e3c72',
-                border: 'none',
-                fontWeight: 700,
-                fontSize: '0.78rem',
-                padding: '4px 10px',
-                borderRadius: '4px',
-                cursor: 'pointer',
-              }}
-            >
-              {lang === 'hi' ? 'अभी देखें' : 'View Now'}
-            </button>
-            <button
-              onClick={() => setRealtimeNotification(null)}
-              style={{ background: 'transparent', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
-              title="Close"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
+                <button
+                  onClick={() => {
+                    handleOpenArticle(realtimeNotification.article);
+                    setRealtimeNotification(null);
+                  }}
+                  style={{
+                    background: '#ffffff',
+                    color: '#1e3c72',
+                    border: 'none',
+                    fontWeight: 700,
+                    fontSize: '0.78rem',
+                    padding: '4px 10px',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {lang === 'hi' ? 'अभी देखें' : 'View Now'}
+                </button>
+                <button
+                  onClick={() => setRealtimeNotification(null)}
+                  style={{ background: 'transparent', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex' }}
+                  title="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+          )}
 
-      {/* Main Content Area */}
-      <main className="container" style={{ flex: 1, paddingBottom: '3rem' }}>
-        {/* Hero Spotlight Announcement */}
-        {spotlightArticle && (
-          <HeroBanner
-            article={spotlightArticle}
-            lang={lang}
-            onOpenArticle={(art) => setSelectedArticle(art)}
-            onPlayAudio={(art) => playAudio(art)}
-            onWatchVideo={(art) => openVideoPlayer(art)}
-            onOpenFactSheet={(art) => setFactArticle(art)}
-            isPlaying={audioState.isPlaying}
-            currentAudioId={audioState.currentArticle?.id}
-          />
-        )}
-
-        {/* Category Pills Filters */}
-        <div style={{ marginTop: spotlightArticle ? '1.5rem' : '1.25rem' }}>
-          <CategoryPills
-            activeCategory={activeCategory}
-            setActiveCategory={setActiveCategory}
-            counts={counts}
-            lang={lang}
-            bookmarkCount={bookmarks.length}
-          />
-        </div>
-
-        {/* Search Bar & Result Status */}
-        <SearchBar
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          totalResults={filteredArticles.length}
-          lang={lang}
-        />
-
-        {/* Mode Indicator Banner */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          background: mode === 'kisan' ? 'var(--gov-green-bg)' : 'var(--gov-navy-light)',
-          border: `1px solid ${mode === 'kisan' ? 'var(--gov-green-border)' : 'var(--gov-navy-border)'}`,
-          borderRadius: 'var(--radius-sm)',
-          padding: '0.65rem 1rem',
-          margin: '0.75rem 0 1.25rem 0',
-          fontSize: '0.85rem',
-          color: mode === 'kisan' ? 'var(--gov-green)' : 'var(--gov-navy)',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: '600' }}>
-            {mode === 'kisan' ? <Sprout size={16} /> : <Terminal size={16} />}
-            <span>{mode === 'kisan' ? t.kisanModeDesc : t.proModeDesc}</span>
-          </div>
-
-          <button
-            onClick={() => setMode(mode === 'kisan' ? 'pro' : 'kisan')}
-            style={{
-              fontWeight: '700',
-              textDecoration: 'underline',
-              color: 'inherit',
-              fontSize: '0.82rem',
-            }}
-          >
-            {mode === 'kisan' ? `👉 ${t.proMode}` : `👉 ${t.kisanMode}`}
-          </button>
-        </div>
-
-        {/* News Cards Grid or Loading / Empty States */}
-        {loading ? (
-          <div style={{ textAlign: 'center', padding: '4rem 1rem', color: 'var(--text-muted)' }}>
-            <RotateCw size={32} className="spin-icon" style={{ animation: 'spin 1s linear infinite', marginBottom: '1rem' }} />
-            <h3>{lang === 'hi' ? 'पीआईबी से ताज़ा विज्ञप्तियां लोड हो रही हैं...' : 'Fetching live press releases from PIB...'}</h3>
-          </div>
-        ) : gridArticles.length === 0 ? (
-          <div style={{
-            textAlign: 'center',
-            padding: '4rem 1.5rem',
-            background: 'var(--bg-card)',
-            borderRadius: 'var(--radius-md)',
-            border: '1px solid var(--border-color)',
-            marginTop: '1.5rem',
-          }}>
-            <Inbox size={48} color="var(--text-muted)" style={{ marginBottom: '0.75rem' }} />
-            <h3 style={{ fontSize: '1.25rem', marginBottom: '0.5rem' }}>
-              {activeCategory === 'bookmarks' ? t.noBookmarksTitle : t.noNewsTitle}
-            </h3>
-            <p style={{ color: 'var(--text-secondary)', maxWidth: '460px', margin: '0 auto 1.5rem auto', fontSize: '0.92rem' }}>
-              {activeCategory === 'bookmarks' ? t.noBookmarksDesc : t.noNewsDesc}
-            </p>
-            {(activeCategory !== 'all' || searchQuery) && (
-              <button
-                onClick={() => {
-                  setActiveCategory('all');
-                  setSearchQuery('');
-                }}
-                className="btn btn-primary"
-              >
-                {t.viewAll}
-              </button>
+          {/* Main Content Area */}
+          <main className="container" style={{ flex: 1, paddingBottom: '3rem' }}>
+            {/* Historical Date Indicator Banner if viewing a past date */}
+            {selectedDate && (
+              <div style={{
+                marginTop: '1rem',
+                padding: '0.6rem 1rem',
+                background: 'var(--gov-navy-light)',
+                border: '1px solid var(--gov-navy-border)',
+                borderRadius: 'var(--radius-sm)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '0.84rem',
+                color: 'var(--gov-navy)',
+                fontWeight: '700',
+              }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Calendar size={15} />
+                  {selectedDate === 'all'
+                    ? (lang === 'hi' ? 'संपूर्ण संग्रहीत समाचार (Firebase Archive)' : 'Showing All Archived Releases from Firebase')
+                    : (lang === 'hi' ? `चयनित तिथि के समाचार: ${selectedDate}` : `Showing Archived News for Date: ${selectedDate}`)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate('')}
+                  style={{ textDecoration: 'underline', fontWeight: '700', color: 'var(--gov-navy)', cursor: 'pointer' }}
+                >
+                  {lang === 'hi' ? 'आज की लाइव खबरों पर लौटें' : 'Back to Today Live'}
+                </button>
+              </div>
             )}
-          </div>
-        ) : (
-          <div className="news-grid">
-            {gridArticles.map((article) => {
-              const isBookmarked = bookmarks.some((b) => b.id === article.id);
-              return (
-                <NewsCard
-                  key={article.id}
-                  article={article}
-                  mode={mode}
-                  lang={lang}
-                  onOpenArticle={(art) => setSelectedArticle(art)}
-                  onPlayAudio={(art) => playAudio(art)}
-                  onWatchVideo={(art) => openVideoPlayer(art)}
-                  onOpenFactSheet={(art) => setFactArticle(art)}
-                  isPlaying={audioState.isPlaying}
-                  currentAudioId={audioState.currentArticle?.id}
-                  isBookmarked={isBookmarked}
-                  onToggleBookmark={toggleBookmark}
-                />
-              );
-            })}
-          </div>
-        )}
-      </main>
-    </>
-  )}
+
+            {/* Hero Spotlight Announcement */}
+            {spotlightArticle && (
+              <HeroBanner
+                article={spotlightArticle}
+                lang={lang}
+                onOpenArticle={handleOpenArticle}
+                onPlayAudio={(art) => playAudio(art)}
+                onWatchVideo={(art) => openVideoPlayer(art)}
+                onOpenFactSheet={(art) => setFactArticle(art)}
+                isPlaying={audioState.isPlaying}
+                currentAudioId={audioState.currentArticle?.id}
+              />
+            )}
+
+            {/* Category Pills Filters (including personalized "For You") */}
+            <div style={{ marginTop: spotlightArticle ? '1.5rem' : '1.25rem' }}>
+              <CategoryPills
+                activeCategory={activeCategory}
+                setActiveCategory={setActiveCategory}
+                counts={counts}
+                lang={lang}
+                bookmarkCount={bookmarks.length}
+                forYouCount={forYouCount}
+                hasPersonalization={hasPersonalization}
+              />
+            </div>
+
+            {/* Search Bar + Date Picker */}
+            <SearchBar
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              totalResults={filteredArticles.length}
+              lang={lang}
+              selectedDate={selectedDate}
+              onSelectDate={(d) => setSelectedDate(d)}
+              availableDates={availableDates}
+            />
+
+            {/* Mode Indicator Banner */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: mode === 'kisan' ? 'var(--gov-green-bg)' : 'var(--gov-navy-light)',
+              border: `1px solid ${mode === 'kisan' ? 'var(--gov-green-border)' : 'var(--gov-navy-border)'}`,
+              borderRadius: 'var(--radius-sm)',
+              padding: '0.65rem 1rem',
+              margin: '0.75rem 0 1.25rem 0',
+              fontSize: '0.85rem',
+              color: mode === 'kisan' ? 'var(--gov-green)' : 'var(--gov-navy)',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: '600' }}>
+                {mode === 'kisan' ? <Sprout size={16} /> : <Terminal size={16} />}
+                <span>{mode === 'kisan' ? t.kisanModeDesc : t.proModeDesc}</span>
+              </div>
+
+              <button
+                onClick={() => setMode(mode === 'kisan' ? 'pro' : 'kisan')}
+                style={{
+                  fontWeight: '700',
+                  textDecoration: 'underline',
+                  color: 'inherit',
+                  fontSize: '0.82rem',
+                }}
+              >
+                {mode === 'kisan' ? `👉 ${t.proMode}` : `👉 ${t.kisanMode}`}
+              </button>
+            </div>
+
+            {/* News Cards Grid or Loading / Empty States */}
+            {loading ? (
+              <div style={{ textAlign: 'center', padding: '4rem 1rem', color: 'var(--text-muted)' }}>
+                <RotateCw size={32} className="spin-icon" style={{ animation: 'spin 1s linear infinite', marginBottom: '1rem' }} />
+                <h3>{lang === 'hi' ? 'पीआईबी से ताज़ा विज्ञप्तियां लोड हो रही हैं...' : 'Fetching press releases...'}</h3>
+              </div>
+            ) : gridArticles.length === 0 ? (
+              <div style={{
+                textAlign: 'center',
+                padding: '4rem 1.5rem',
+                background: 'var(--bg-card)',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-color)',
+                marginTop: '1.5rem',
+              }}>
+                <Inbox size={48} color="var(--text-muted)" style={{ marginBottom: '0.75rem' }} />
+                <h3 style={{ fontSize: '1.25rem', marginBottom: '0.5rem' }}>
+                  {activeCategory === 'bookmarks'
+                    ? t.noBookmarksTitle
+                    : selectedDate
+                    ? (lang === 'hi' ? `${selectedDate} के लिए कोई संग्रहीत समाचार नहीं मिला` : `No archived news found for ${selectedDate}`)
+                    : t.noNewsTitle}
+                </h3>
+                <p style={{ color: 'var(--text-secondary)', maxWidth: '460px', margin: '0 auto 1.5rem auto', fontSize: '0.92rem' }}>
+                  {activeCategory === 'bookmarks'
+                    ? t.noBookmarksDesc
+                    : selectedDate
+                    ? (lang === 'hi' ? 'आज से आगे के सभी दैनिक समाचार स्वतः Firebase में सहेजे जाते हैं। कृपया कोई अन्य तिथि या आज की लाइव खबरें चुनें।' : 'Daily news from today onward is automatically archived in Firebase. Pick another date or return to Today Live.')
+                    : t.noNewsDesc}
+                </p>
+                {(activeCategory !== 'all' || searchQuery || selectedDate) && (
+                  <button
+                    onClick={() => {
+                      setActiveCategory('all');
+                      setSearchQuery('');
+                      setSelectedDate('');
+                    }}
+                    className="btn btn-primary"
+                  >
+                    {selectedDate ? (lang === 'hi' ? 'आज की लाइव खबरें देखें' : 'Back to Today Live') : t.viewAll}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="news-grid">
+                {gridArticles.map((article) => {
+                  const isBookmarked = bookmarks.some((b) => b.id === article.id);
+                  return (
+                    <NewsCard
+                      key={article.id}
+                      article={article}
+                      mode={mode}
+                      lang={lang}
+                      onOpenArticle={handleOpenArticle}
+                      onPlayAudio={(art) => playAudio(art)}
+                      onWatchVideo={(art) => openVideoPlayer(art)}
+                      onOpenFactSheet={(art) => setFactArticle(art)}
+                      isPlaying={audioState.isPlaying}
+                      currentAudioId={audioState.currentArticle?.id}
+                      isBookmarked={isBookmarked}
+                      onToggleBookmark={toggleBookmark}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </main>
+        </>
+      )}
 
       {/* Article Detail Reading Modal */}
       {selectedArticle && (
@@ -714,24 +904,40 @@ export default function App() {
         />
       )}
 
-      {/* Auth Modal (Sign Up / Sign In / Google OAuth) */}
+      {/* Auth Modal (Firebase Sign Up / Sign In / Google OAuth) */}
       <AuthModal
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}
+        currentLang={lang}
+        onSelectLanguage={handleLanguageChange}
         onAuthSuccess={(user) => {
           setCurrentUser(user);
+          if (user?.user_metadata?.preferred_lang) {
+            setLang(user.user_metadata.preferred_lang);
+          }
           setShowAuthModal(false);
+          setShowLanding(false);
         }}
       />
 
-      {/* User Profile Modal */}
+      {/* Personalized Profile Modal */}
       <ProfileModal
         isOpen={showProfileModal}
         onClose={() => setShowProfileModal(false)}
         user={currentUser}
         onUpdateProfile={(updatedUser) => setCurrentUser(updatedUser)}
-        onSignOut={() => setCurrentUser(null)}
+        onSignOut={() => {
+          setCurrentUser(null);
+          localStorage.removeItem('bharatvani_landing_seen');
+          setShowLanding(true);
+        }}
         bookmarkCount={bookmarks.length}
+        lang={lang}
+        onChangeLang={handleLanguageChange}
+        mode={mode}
+        onChangeMode={setMode}
+        readingHistory={readingHistory}
+        onOpenArticle={handleOpenArticle}
       />
 
       {/* Footer */}

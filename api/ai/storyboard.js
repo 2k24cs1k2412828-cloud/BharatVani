@@ -1,7 +1,7 @@
 import { generateGeminiStoryboard } from '../../server/geminiService.js';
 import { fetchArticleDetail } from '../../server/scraper.js';
 import { getSafeLang } from '../../server/languages.js';
-import { isSupabaseConfigured } from '../../server/supabaseClient.js';
+import { isFirebaseConfigured } from '../../server/firebaseClient.js';
 import {
   getArticleById,
   saveArticleDetail,
@@ -39,10 +39,8 @@ export default async function handler(req, res) {
 
     const safeLang = getSafeLang(lang || article.lang);
     const prid = String(article.prid || article.id || '').split('_')[0];
-    const articleId = article.id || prid;
 
-    // 1. Check Supabase Storyboard Cache first (unless force regeneration)
-    if (!force && isSupabaseConfigured() && prid) {
+    if (!force && isFirebaseConfigured() && prid) {
       try {
         const cachedStoryboard = await getStoryboard(prid, safeLang);
         if (cachedStoryboard && Array.isArray(cachedStoryboard.scenes) && cachedStoryboard.scenes.length > 0) {
@@ -64,14 +62,13 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Ensure full article text is available before summarizing & building storyboard
     let targetArticle = { ...article, lang: safeLang };
     const hasFullBody =
       (Array.isArray(targetArticle.paragraphs) && targetArticle.paragraphs.length > 1) ||
       (targetArticle.fullText && targetArticle.fullText.length > 150);
 
     if (!hasFullBody && prid) {
-      if (isSupabaseConfigured()) {
+      if (isFirebaseConfigured()) {
         try {
           const dbArticle = await getArticleById(prid, safeLang);
           if (dbArticle && ((dbArticle.paragraphs && dbArticle.paragraphs.length > 0) || (dbArticle.fullText && dbArticle.fullText.length > 120))) {
@@ -98,7 +95,7 @@ export default async function handler(req, res) {
               images: detail.images?.length ? detail.images : targetArticle.images,
               category: detail.category || targetArticle.category,
             };
-            if (isSupabaseConfigured()) {
+            if (isFirebaseConfigured()) {
               saveArticleDetail(prid, safeLang, detail).catch(() => {});
             }
           }
@@ -108,23 +105,22 @@ export default async function handler(req, res) {
       }
     }
 
-    // 3. Run Two-Stage Pipeline: Whole-Article Summary -> Storyboard from Summary
     const keyToUse = process.env.GEMINI_API_KEY || apiKey;
     const storyboard = await generateGeminiStoryboard(targetArticle, keyToUse, safeLang);
 
-    // 4. Persist article summary & storyboard to Supabase in background
-    if (isSupabaseConfigured() && prid && storyboard) {
+    if (isFirebaseConfigured() && prid && storyboard) {
       const updatedArticle = {
         ...targetArticle,
         prid,
         id: `${prid}_${safeLang}`,
         lang: safeLang,
         description: storyboard.wholeSummary || targetArticle.description,
+        wholeSummary: storyboard.wholeSummary || targetArticle.wholeSummary,
         keyTakeaways: storyboard.keyTakeaways || targetArticle.keyTakeaways,
       };
       upsertArticles([updatedArticle])
         .then(() => saveStoryboard(prid, safeLang, storyboard))
-        .catch((err) => console.warn('[Storyboard API] Background Supabase save warning:', err.message));
+        .catch((err) => console.warn('[Storyboard API] Background Firebase save warning:', err.message));
     }
 
     return res.status(200).json({

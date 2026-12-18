@@ -30,7 +30,12 @@ import {
 } from 'lucide-react';
 import { translations, getTranslation } from '../translations';
 import { speakFemaleVoice, stopAllSpeech } from '../utils/voiceEngine';
-import { supabase, isSupabaseClientConfigured } from '../utils/supabaseClient';
+import {
+  isFirebaseClientConfigured,
+  signUpWithFirebase,
+  signInWithFirebase,
+  signInWithGoogleFirebase,
+} from '../utils/firebaseClient';
 import { INDIAN_STATES } from '../data/indianLocations';
 import { SUPPORTED_LANGUAGES } from '../utils/languages';
 import NewsCard from './NewsCard';
@@ -51,6 +56,15 @@ const GREETINGS = {
   gu: 'નમસ્તે! ભારતવાણીમાં તમારું સ્વાગત છે. સત્તાવાર સરકારી સમાચાર.',
 };
 
+const TOPIC_OPTIONS = [
+  { id: 'agriculture', label: '🌾 Agriculture' },
+  { id: 'economy', label: '📈 Economy' },
+  { id: 'technology', label: '💻 Tech & ISRO' },
+  { id: 'health', label: '🏥 Health' },
+  { id: 'environment', label: '🌍 Environment' },
+  { id: 'governance', label: '🏛️ Governance' },
+];
+
 export default function LandingPage({
   lang,
   setLang,
@@ -67,19 +81,24 @@ export default function LandingPage({
   const t = getTranslation(lang);
   const [playingVoice, setPlayingVoice] = useState(false);
   const [showAllLandingNews, setShowAllLandingNews] = useState(false);
-  
+
   // Embedded Quick Auth Form State
-  const [authTab, setAuthTab] = useState('signin');
+  const [authTab, setAuthTab] = useState('signup');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authFullName, setAuthFullName] = useState('');
   const [authRole, setAuthRole] = useState('citizen');
+  const [authTopics, setAuthTopics] = useState(['agriculture', 'governance']);
   const [authState, setAuthState] = useState('Delhi');
   const [authDistrict, setAuthDistrict] = useState('New Delhi');
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  const toggleTopic = (id) => {
+    setAuthTopics((prev) => (prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]));
+  };
 
   const featuredArticle = articles[0] || null;
   const currentDistricts = INDIAN_STATES.find((s) => s.state === authState)?.districts || [];
@@ -102,18 +121,20 @@ export default function LandingPage({
     });
   };
 
-  // Google Login Handler
+  // Google Login Handler (Firebase)
   const handleGoogleLogin = async () => {
     setAuthError('');
-    if (!isSupabaseClientConfigured() || !supabase) {
+    if (!isFirebaseClientConfigured()) {
       const mockUser = {
-        id: 'google_guest_' + Date.now(),
+        id: 'google_local_' + Date.now(),
         email: 'citizen@gov.in',
         user_metadata: {
           full_name: 'Verified Citizen',
-          role: 'citizen',
-          state: 'Delhi',
-          district: 'New Delhi',
+          role: authRole,
+          state: authState,
+          district: authDistrict,
+          preferred_lang: lang,
+          preferred_categories: authTopics,
         },
       };
       localStorage.setItem('bharatvani_user', JSON.stringify(mockUser));
@@ -124,11 +145,13 @@ export default function LandingPage({
 
     try {
       setAuthLoading(true);
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: window.location.origin },
-      });
-      if (error) throw error;
+      const user = await signInWithGoogleFirebase(lang);
+      localStorage.setItem('bharatvani_user', JSON.stringify(user));
+      if (user?.user_metadata?.preferred_lang) {
+        setLang(user.user_metadata.preferred_lang);
+      }
+      if (onAuthSuccess) onAuthSuccess(user);
+      onExploreNews();
     } catch (err) {
       setAuthError(err.message || 'Google Sign-in failed');
     } finally {
@@ -136,7 +159,7 @@ export default function LandingPage({
     }
   };
 
-  // Submit Handler for Email Auth
+  // Submit Handler for Email Auth (Firebase)
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -147,7 +170,7 @@ export default function LandingPage({
       return;
     }
 
-    if (!isSupabaseClientConfigured() || !supabase) {
+    if (!isFirebaseClientConfigured()) {
       const mockUser = {
         id: 'user_' + Date.now(),
         email: authEmail,
@@ -156,50 +179,53 @@ export default function LandingPage({
           role: authRole,
           state: authState,
           district: authDistrict,
+          preferred_lang: lang,
+          preferred_categories: authTopics,
         },
       };
       localStorage.setItem('bharatvani_user', JSON.stringify(mockUser));
       if (onAuthSuccess) onAuthSuccess(mockUser);
       setAuthSuccess('सफलतापूर्वक लॉगिन हुआ! Welcome to BharatVani.');
-      setTimeout(() => onExploreNews(), 600);
+      setTimeout(() => onExploreNews(), 500);
       return;
     }
 
     setAuthLoading(true);
     try {
       if (authTab === 'signup') {
-        const { data, error } = await supabase.auth.signUp({
+        const user = await signUpWithFirebase({
           email: authEmail,
           password: authPassword,
-          options: {
-            data: {
-              full_name: authFullName,
-              role: authRole,
-              state: authState,
-              district: authDistrict,
-            },
-          },
+          fullName: authFullName,
+          role: authRole,
+          state: authState,
+          district: authDistrict,
+          preferredLang: lang,
+          preferredCategories: authTopics,
         });
-        if (error) throw error;
-        if (data?.user) {
-          setAuthSuccess('खाता सफलतापूर्वक बनाया गया! Welcome to BharatVani.');
-          if (onAuthSuccess) onAuthSuccess(data.user);
-          setTimeout(() => onExploreNews(), 800);
-        }
+        localStorage.setItem('bharatvani_user', JSON.stringify(user));
+        setAuthSuccess('खाता सफलतापूर्वक बनाया गया! Welcome to BharatVani.');
+        if (onAuthSuccess) onAuthSuccess(user);
+        setTimeout(() => onExploreNews(), 600);
       } else {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: authPassword,
-        });
-        if (error) throw error;
-        if (data?.user) {
-          setAuthSuccess('सफलतापूर्वक लॉगिन हुआ! Welcome to BharatVani.');
-          if (onAuthSuccess) onAuthSuccess(data.user);
-          setTimeout(() => onExploreNews(), 600);
+        const user = await signInWithFirebase(authEmail, authPassword);
+        localStorage.setItem('bharatvani_user', JSON.stringify(user));
+        if (user?.user_metadata?.preferred_lang) {
+          setLang(user.user_metadata.preferred_lang);
         }
+        setAuthSuccess('सफलतापूर्वक लॉगिन हुआ! Welcome to BharatVani.');
+        if (onAuthSuccess) onAuthSuccess(user);
+        setTimeout(() => onExploreNews(), 500);
       }
     } catch (err) {
-      setAuthError(err.message || 'Authentication error');
+      const code = err.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        setAuthError('गलत ईमेल या पासवर्ड / Invalid email or password.');
+      } else if (code === 'auth/email-already-in-use') {
+        setAuthError('यह ईमेल पहले से पंजीकृत है। कृपया लॉग इन करें।');
+      } else {
+        setAuthError(err.message || 'Authentication error');
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -328,7 +354,7 @@ export default function LandingPage({
               </button>
             </div>
 
-            {/* Quick Language Selector Bar (All 11 Official Indian Languages) */}
+            {/* Quick Language Selector Bar (5 Supported Languages - One at a Time) */}
             <div style={{
               display: 'flex',
               alignItems: 'center',
@@ -340,14 +366,14 @@ export default function LandingPage({
               flexWrap: 'wrap',
             }}>
               <Globe size={14} style={{ margin: '0 2px', color: 'var(--gov-navy)' }} />
-              {SUPPORTED_LANGUAGES.slice(0, 5).map((item) => (
+              {SUPPORTED_LANGUAGES.map((item) => (
                 <button
                   key={item.code}
                   type="button"
                   onClick={() => setLang(item.code)}
                   style={{
-                    padding: '0.3rem 0.55rem',
-                    fontSize: '0.76rem',
+                    padding: '0.3rem 0.6rem',
+                    fontSize: '0.78rem',
                     fontWeight: lang === item.code ? '700' : '500',
                     color: lang === item.code ? '#ffffff' : 'var(--text-secondary)',
                     background: lang === item.code ? 'var(--gov-navy)' : 'transparent',
@@ -360,27 +386,6 @@ export default function LandingPage({
                   {item.name}
                 </button>
               ))}
-              <select
-                value={lang}
-                onChange={(e) => setLang(e.target.value)}
-                aria-label="More Indian Languages"
-                style={{
-                  padding: '0.28rem 0.45rem',
-                  fontSize: '0.76rem',
-                  fontWeight: '700',
-                  color: 'var(--gov-navy)',
-                  background: 'var(--bg-primary)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: 'var(--radius-sm)',
-                  cursor: 'pointer',
-                }}
-              >
-                {SUPPORTED_LANGUAGES.map((item) => (
-                  <option key={item.code} value={item.code}>
-                    {item.name} ({item.englishName})
-                  </option>
-                ))}
-              </select>
             </div>
           </div>
         </div>
@@ -753,6 +758,26 @@ export default function LandingPage({
 
                 {/* Form */}
                 <form onSubmit={handleAuthSubmit}>
+                  {/* Single Active Language Selector inside Auth */}
+                  <div className="gov-form-group">
+                    <label className="gov-form-label">
+                      <Globe size={13} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} />
+                      <span>समाचार भाषा चुनें / Select Your News Language</span>
+                    </label>
+                    <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                      {SUPPORTED_LANGUAGES.map((item) => (
+                        <button
+                          key={item.code}
+                          type="button"
+                          onClick={() => setLang(item.code)}
+                          className={`gov-role-pill-btn ${lang === item.code ? 'active' : ''}`}
+                        >
+                          <span>{item.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {authTab === 'signup' && (
                     <>
                       {/* Name */}
@@ -791,6 +816,28 @@ export default function LandingPage({
                               >
                                 <Icon size={12} />
                                 <span>{role.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Personalized Topics */}
+                      <div className="gov-form-group">
+                        <label className="gov-form-label">
+                          <span>पसंदीदा विषय / Topics of Interest</span>
+                        </label>
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                          {TOPIC_OPTIONS.map((topic) => {
+                            const isActive = authTopics.includes(topic.id);
+                            return (
+                              <button
+                                key={topic.id}
+                                type="button"
+                                onClick={() => toggleTopic(topic.id)}
+                                className={`gov-role-pill-btn ${isActive ? 'active' : ''}`}
+                              >
+                                <span>{topic.label}</span>
                               </button>
                             );
                           })}

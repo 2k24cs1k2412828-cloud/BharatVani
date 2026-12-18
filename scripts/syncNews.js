@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import { fetchPibFeed, fetchArticleDetail } from '../server/scraper.js';
-import { upsertArticles } from '../server/dbService.js';
+import { upsertArticles, toDateKey } from '../server/dbService.js';
 import { summarizeArticlesBatch } from '../server/geminiService.js';
 import { SUPPORTED_LANG_CODES } from '../server/languages.js';
 
 async function runSync() {
-  console.log('🔄 Starting automated PIB news sync to Supabase across ALL 11 languages (with Full Text & Summaries)...');
+  console.log('🔄 Starting automated PIB news sync to Firebase Firestore across 5 languages (hi, en, ta, te, gu)...');
   let totalCount = 0;
+  const todayKey = toDateKey(new Date());
 
   for (const lang of SUPPORTED_LANG_CODES) {
     try {
@@ -14,7 +15,6 @@ async function runSync() {
       const articles = await fetchPibFeed(lang, true);
       console.log(`✅ Received ${articles.length} articles for [${lang}]`);
 
-      // Enrich ALL releases (not just first 10) with full body text paragraphs
       console.log(`📖 Scraping full release text for ALL ${articles.length} articles in [${lang}]...`);
       const CONCURRENCY = 4;
       for (let i = 0; i < articles.length; i += CONCURRENCY) {
@@ -30,6 +30,7 @@ async function runSync() {
                 a.images = detail.images || a.images;
                 a.ministry = detail.ministry || a.ministry;
               }
+              a.dateKey = a.dateKey || toDateKey(a.pubDate || todayKey);
             } catch (detailErr) {
               console.warn(`  ↳ Could not fetch detail for PRID ${a.prid}:`, detailErr.message);
             }
@@ -37,7 +38,6 @@ async function runSync() {
         );
       }
 
-      // Generate whole-article summaries for ALL articles in batch
       try {
         const summaries = await summarizeArticlesBatch(articles, process.env.GEMINI_API_KEY, lang);
         articles.forEach((a) => {
@@ -54,7 +54,7 @@ async function runSync() {
 
       if (articles.length > 0) {
         const ok = await upsertArticles(articles);
-        console.log(`💾 Upserted ${articles.length} [${lang}] articles to Supabase: ${ok ? 'SUCCESS' : 'FAILED'}`);
+        console.log(`💾 Upserted ${articles.length} [${lang}] articles to Firebase Firestore (dateKey=${todayKey}): ${ok ? 'SUCCESS' : 'FAILED'}`);
         totalCount += articles.length;
       }
     } catch (err) {
@@ -62,7 +62,7 @@ async function runSync() {
     }
   }
 
-  console.log(`🎉 Sync completed successfully across ${SUPPORTED_LANG_CODES.length} languages! Total processed: ${totalCount}`);
+  console.log(`🎉 Firebase sync completed across ${SUPPORTED_LANG_CODES.length} languages! Total processed: ${totalCount}`);
 }
 
 runSync().catch((err) => {

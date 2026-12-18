@@ -1,7 +1,7 @@
 import { extractAndVerifyFacts } from '../../server/factEngine.js';
 import { fetchArticleDetail } from '../../server/scraper.js';
 import { getSafeLang } from '../../server/languages.js';
-import { isSupabaseConfigured } from '../../server/supabaseClient.js';
+import { isFirebaseConfigured } from '../../server/firebaseClient.js';
 import {
   getArticleById,
   saveArticleDetail,
@@ -40,8 +40,7 @@ export default async function handler(req, res) {
     const safeLang = getSafeLang(lang || article.lang);
     const prid = String(article.prid || article.id || '').split('_')[0];
 
-    // 1. Check Supabase cache first
-    if (isSupabaseConfigured() && prid) {
+    if (isFirebaseConfigured() && prid) {
       try {
         const cached = await getFactReport(prid, safeLang);
         if (cached) {
@@ -54,10 +53,9 @@ export default async function handler(req, res) {
       } catch {}
     }
 
-    // 2. Ensure full text is available
     let targetArticle = { ...article, lang: safeLang };
     if ((!targetArticle.paragraphs || targetArticle.paragraphs.length <= 1) && (!targetArticle.fullText || targetArticle.fullText.length <= 120) && prid) {
-      if (isSupabaseConfigured()) {
+      if (isFirebaseConfigured()) {
         const dbArt = await getArticleById(prid, safeLang);
         if (dbArt && (dbArt.paragraphs?.length > 0 || dbArt.fullText?.length > 120)) {
           targetArticle = { ...targetArticle, ...dbArt };
@@ -68,7 +66,7 @@ export default async function handler(req, res) {
           const detail = await fetchArticleDetail(prid, safeLang);
           if (detail) {
             targetArticle = { ...targetArticle, ...detail, lang: safeLang };
-            if (isSupabaseConfigured()) {
+            if (isFirebaseConfigured()) {
               saveArticleDetail(prid, safeLang, detail).catch(() => {});
             }
           }
@@ -83,7 +81,7 @@ export default async function handler(req, res) {
       apiKey: process.env.GEMINI_API_KEY || apiKey,
     });
 
-    if (isSupabaseConfigured() && prid && factReport) {
+    if (isFirebaseConfigured() && prid && factReport) {
       upsertArticles([{ ...targetArticle, prid, id: `${prid}_${safeLang}`, lang: safeLang }])
         .then(() => saveFactReport(prid, safeLang, factReport))
         .catch(() => {});
