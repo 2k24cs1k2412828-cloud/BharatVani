@@ -4,9 +4,10 @@ import cors from 'cors';
 import axios from 'axios';
 import https from 'https';
 import { fetchPibFeed, fetchArticleDetail } from './scraper.js';
-import { generateGeminiStoryboard } from './geminiService.js';
+import { generateGeminiStoryboard, summarizeFullArticle, summarizeArticlesBatch } from './geminiService.js';
 import { extractAndVerifyFacts } from './factEngine.js';
 import { isSupabaseConfigured } from './supabaseClient.js';
+import { getLangMeta, getSafeLang, SUPPORTED_LANG_CODES } from './languages.js';
 import {
   upsertArticles,
   getArticles as getDbArticles,
@@ -23,9 +24,7 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 app.use(cors());
-app.use(express.json());
-
-const getSafeLang = (l) => (['hi', 'en', 'ta', 'te', 'gu'].includes(l) ? l : 'hi');
+app.use(express.json({ limit: '5mb' }));
 
 // API Health Check with Database Status
 app.get('/api/health', async (req, res) => {
@@ -35,7 +34,7 @@ app.get('/api/health', async (req, res) => {
     timestamp: new Date().toISOString(),
     service: 'BharatVani PIB Live & Archive News Engine',
     database: dbStats,
-    languages: ['hi', 'en', 'ta', 'te', 'gu'],
+    languages: SUPPORTED_LANG_CODES,
   });
 });
 
@@ -230,10 +229,76 @@ app.get('/api/news/detail', async (req, res) => {
   }
 });
 
-// API: Generate AI Visual Video Storyboard (with DB Cache & Full-Text support)
+// API: Summarize single article or batch of articles
+app.post('/api/news/summarize', async (req, res) => {
+  try {
+    const { article, articles, apiKey, lang } = req.body || {};
+    const safeLang = getSafeLang(lang || article?.lang);
+    const keyToUse = process.env.GEMINI_API_KEY || apiKey;
+
+    if (article) {
+      const prid = String(article.prid || article.id || '').split('_')[0];
+      let target = { ...article, lang: safeLang };
+      if ((!target.paragraphs || target.paragraphs.length <= 1) && prid) {
+        try {
+          const detail = await fetchArticleDetail(prid, safeLang);
+          if (detail) target = { ...target, ...detail, lang: safeLang };
+        } catch {}
+      }
+      const summary = await summarizeFullArticle(target, keyToUse, safeLang);
+      return res.json({ success: true, data: { ...summary, paragraphs: target.paragraphs || [] } });
+    }
+
+    if (Array.isArray(articles) && articles.length > 0) {
+      const needDetail = articles.filter((a) => (!a.fullText || a.fullText.length <= 120) && (!a.paragraphs || a.paragraphs.length <= 1));
+      const CONCURRENCY = 5;
+      for (let i = 0; i < needDetail.length; i += CONCURRENCY) {
+        await Promise.all(
+          needDetail.slice(i, i + CONCURRENCY).map(async (a) => {
+            const prid = String(a.prid || a.id || '').split('_')[0];
+            if (!prid || prid.startsWith('pib-')) return;
+            try {
+              const detail = await fetchArticleDetail(prid, safeLang);
+              if (detail && detail.paragraphs?.length > 0) {
+                a.paragraphs = detail.paragraphs;
+                a.fullText = detail.paragraphs.join('\n\n');
+                a.ministry = detail.ministry || a.ministry;
+              }
+            } catch {}
+          })
+        );
+      }
+
+      const summaries = await summarizeArticlesBatch(articles, keyToUse, safeLang);
+      if (isSupabaseConfigured()) {
+        const toSave = articles.map((a) => {
+          const s = summaries.find((x) => x.id === (a.id || a.prid) || x.prid === a.prid);
+          const prid = String(a.prid || a.id || '').split('_')[0];
+          return {
+            ...a,
+            id: `${prid}_${safeLang}`,
+            prid,
+            lang: safeLang,
+            description: s?.wholeSummary || a.description,
+            keyTakeaways: s?.keyTakeaways || a.keyTakeaways,
+          };
+        });
+        upsertArticles(toSave).catch(() => {});
+      }
+
+      return res.json({ success: true, count: summaries.length, data: summaries });
+    }
+
+    res.status(400).json({ success: false, message: 'article or articles is required' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API: Generate AI Visual Video Storyboard (Two-Stage: Whole Summary -> Storyboard)
 app.post('/api/ai/storyboard', async (req, res) => {
   try {
-    const { article, apiKey, lang } = req.body;
+    const { article, apiKey, lang, force } = req.body;
 
     if (!article) {
       return res.status(400).json({
@@ -243,12 +308,15 @@ app.post('/api/ai/storyboard', async (req, res) => {
     }
 
     const language = getSafeLang(lang || article.lang);
-    const articleId = article.id || article.prid;
+    const prid = String(article.prid || article.id || '').split('_')[0];
 
     // Check Supabase Cache first to save Gemini quotas & time
-    if (isSupabaseConfigured() && articleId) {
-      const cachedStoryboard = await getStoryboard(articleId, language);
-      if (cachedStoryboard) {
+    if (!force && isSupabaseConfigured() && prid) {
+      const cachedStoryboard = await getStoryboard(prid, language);
+      if (cachedStoryboard && Array.isArray(cachedStoryboard.scenes) && cachedStoryboard.scenes.length > 0) {
+        const dbArt = await getArticleById(prid, language);
+        if (dbArt?.description) cachedStoryboard.wholeSummary = dbArt.description;
+        if (dbArt?.keyTakeaways?.length) cachedStoryboard.keyTakeaways = dbArt.keyTakeaways;
         return res.json({
           success: true,
           cached: true,
@@ -257,12 +325,31 @@ app.post('/api/ai/storyboard', async (req, res) => {
       }
     }
 
-    // Ensure full text from Supabase archive is available for past news
-    let targetArticle = article;
-    if (isSupabaseConfigured() && (!targetArticle.paragraphs || targetArticle.paragraphs.length === 0)) {
-      const dbArticle = await getArticleById(articleId, language);
-      if (dbArticle) {
-        targetArticle = { ...article, ...dbArticle };
+    // Ensure full text from Supabase archive or live PIB is available
+    let targetArticle = { ...article, lang: language };
+    const hasFull = (Array.isArray(targetArticle.paragraphs) && targetArticle.paragraphs.length > 1) || (targetArticle.fullText && targetArticle.fullText.length > 150);
+    if (!hasFull && prid) {
+      if (isSupabaseConfigured()) {
+        const dbArticle = await getArticleById(prid, language);
+        if (dbArticle && (dbArticle.paragraphs?.length > 0 || dbArticle.fullText?.length > 120)) {
+          targetArticle = { ...targetArticle, ...dbArticle, lang: language };
+        }
+      }
+      if ((!targetArticle.paragraphs || targetArticle.paragraphs.length <= 1) && (!targetArticle.fullText || targetArticle.fullText.length <= 120)) {
+        try {
+          const detail = await fetchArticleDetail(prid, language);
+          if (detail) {
+            targetArticle = {
+              ...targetArticle,
+              title: targetArticle.title || detail.title,
+              ministry: detail.ministry || targetArticle.ministry,
+              paragraphs: detail.paragraphs || targetArticle.paragraphs,
+              fullText: detail.fullText || (detail.paragraphs || []).join('\n\n'),
+              keyTakeaways: detail.keyTakeaways?.length ? detail.keyTakeaways : targetArticle.keyTakeaways,
+            };
+            if (isSupabaseConfigured()) saveArticleDetail(prid, language, detail).catch(() => {});
+          }
+        } catch {}
       }
     }
 
@@ -270,10 +357,17 @@ app.post('/api/ai/storyboard', async (req, res) => {
     const storyboard = await generateGeminiStoryboard(targetArticle, keyToUse, language);
 
     // Persist to Supabase in background
-    if (isSupabaseConfigured() && articleId && storyboard) {
-      saveStoryboard(articleId, language, storyboard).catch((err) =>
-        console.warn('Supabase saveStoryboard cache error:', err.message)
-      );
+    if (isSupabaseConfigured() && prid && storyboard) {
+      upsertArticles([{
+        ...targetArticle,
+        prid,
+        id: `${prid}_${language}`,
+        lang: language,
+        description: storyboard.wholeSummary || targetArticle.description,
+        keyTakeaways: storyboard.keyTakeaways || targetArticle.keyTakeaways,
+      }])
+        .then(() => saveStoryboard(prid, language, storyboard))
+        .catch((err) => console.warn('Supabase saveStoryboard cache error:', err.message));
     }
 
     res.json({
@@ -381,7 +475,7 @@ app.get('/api/tts', async (req, res) => {
       return res.send(cachedBuffer);
     }
 
-    const googleLang = lang === 'en' ? 'en-IN' : lang;
+    const googleLang = getLangMeta(lang).ttsCode || (lang === 'en' ? 'en-IN' : lang);
     const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${googleLang}&client=tw-ob&q=${encodeURIComponent(
       cleanText
     )}`;

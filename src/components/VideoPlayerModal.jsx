@@ -17,7 +17,7 @@ import {
   Zap,
   UserCheck
 } from 'lucide-react';
-import { translations } from '../translations';
+import { translations, getTranslation } from '../translations';
 import { speakFemaleVoice, stopAllSpeech, prewarmAudio } from '../utils/voiceEngine';
 import NewsAnchor3D from './NewsAnchor3D';
 import { generateFallbackStoryboard } from '../data/fallbackNews';
@@ -121,7 +121,7 @@ export default function VideoPlayerModal({
 }) {
   if (!article) return null;
 
-  const t = translations[lang] || {};
+  const t = getTranslation(lang);
   const [storyboard, setStoryboard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [currentSceneIndex, setCurrentSceneIndex] = useState(0);
@@ -132,25 +132,18 @@ export default function VideoPlayerModal({
   const [viewFormat, setViewFormat] = useState(() => (typeof window !== 'undefined' && window.innerWidth < 768 ? 'reel' : 'split')); // 'split' (Studio) or 'reel' (Reel layout)
   const [speechProgress, setSpeechProgress] = useState(0);
 
-  // Fetch or generate AI storyboard instantly
+  // Two-stage fetch: generate whole-article summary first, then build storyboard from summarized information
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
 
-    if (!API_BASE) {
-      // Zero-latency client generation for static hosting
-      const fb = generateFallbackStoryboard(article, lang);
-      setStoryboard(fb);
-      setCurrentSceneIndex(0);
-      setIsPlaying(true);
-      setLoading(false);
-      return;
-    }
+    const apiKey = typeof window !== 'undefined' ? (localStorage.getItem('pib_gemini_key') || '') : '';
 
     axios.post(`${API_BASE}/api/ai/storyboard`, {
       article,
-      lang: lang === 'en' ? 'en' : 'hi',
-    }, { timeout: 2500 })
+      lang: lang || 'hi',
+      apiKey,
+    }, { timeout: 22000 })
       .then((res) => {
         if (isMounted && res.data?.success && res.data?.data) {
           setStoryboard(res.data.data);
@@ -164,7 +157,7 @@ export default function VideoPlayerModal({
         }
       })
       .catch((err) => {
-        console.warn('Backend AI storyboard unavailable, using client generator:', err.message);
+        console.warn('Backend AI storyboard fallback to client summarizer:', err.message);
         if (isMounted) {
           const fb = generateFallbackStoryboard(article, lang);
           setStoryboard(fb);
@@ -770,6 +763,23 @@ export default function VideoPlayerModal({
                   lang={lang}
                   accentColor={activeScene.accentColor}
                 />
+
+                {/* 5. WHOLE NEWS SUMMARY (Base for this Storyboard) */}
+                {storyboard?.wholeSummary && (
+                  <div style={{
+                    background: '#f8fafc',
+                    borderTop: '1px solid #e2e8f0',
+                    padding: '0.65rem 1rem',
+                    fontSize: '0.78rem',
+                    color: '#334155',
+                    lineHeight: 1.5,
+                  }}>
+                    <span style={{ fontWeight: '800', color: '#0f172a', marginRight: '0.35rem' }}>
+                      {lang === 'hi' ? '📄 संपूर्ण समाचार सार:' : '📄 Whole Article Summary:'}
+                    </span>
+                    <span>{storyboard.wholeSummary}</span>
+                  </div>
+                )}
               </div>
 
               {/* RIGHT COLUMN: 3D AI News Presenter Lady (Matching Clean Light Studio) */}

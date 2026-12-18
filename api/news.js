@@ -2,9 +2,9 @@ import { fetchPibFeed } from '../server/scraper.js';
 import { getFallbackNews } from '../src/data/fallbackNews.js';
 import { getArticles as getDbArticles, upsertArticles } from '../server/dbService.js';
 import { isSupabaseConfigured } from '../server/supabaseClient.js';
+import { getSafeLang } from '../server/languages.js';
 
 export default async function handler(req, res) {
-  // Universal CORS
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
@@ -19,7 +19,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const lang = ['hi', 'en', 'ta', 'te', 'gu'].includes(req.query.lang) ? req.query.lang : 'hi';
+    const lang = getSafeLang(req.query.lang);
     const category = req.query.category || 'all';
     const search = (req.query.search || '').trim().toLowerCase();
     const force = req.query.force === 'true';
@@ -28,7 +28,7 @@ export default async function handler(req, res) {
     // 1. If requesting historical archive and database is configured
     if (useArchive && isSupabaseConfigured()) {
       try {
-        const dbResult = await getDbArticles({ lang, category, search, limit: 30 });
+        const dbResult = await getDbArticles({ lang, category, search, limit: 50 });
         if (dbResult && dbResult.articles && dbResult.articles.length > 0) {
           return res.status(200).json({
             success: true,
@@ -47,28 +47,51 @@ export default async function handler(req, res) {
 
     let articles = [];
 
-    // 2. Fetch live PIB news feed
+    // 2. Fetch live PIB news feed (1:1 parity across all 11 languages)
     try {
       articles = await fetchPibFeed(lang, force);
-      // Background sync to database if configured
-      if (isSupabaseConfigured() && articles.length > 0) {
-        upsertArticles(articles).catch(() => {});
-      }
     } catch (scrapeErr) {
       console.warn('Scraper error in Vercel serverless function:', scrapeErr.message);
     }
 
-    // 3. Fallback to Supabase historical archive if scraper failed
+    // 3. Merge existing full-text & summary metadata from Supabase if available
+    if (isSupabaseConfigured() && Array.isArray(articles) && articles.length > 0) {
+      try {
+        const dbResult = await getDbArticles({ lang, limit: 50 });
+        if (dbResult?.articles?.length > 0) {
+          const dbMap = new Map(dbResult.articles.map((d) => [String(d.prid), d]));
+          articles = articles.map((a) => {
+            const archived = dbMap.get(String(a.prid));
+            if (archived && (archived.paragraphs?.length > 0 || archived.fullText?.length > 120)) {
+              return {
+                ...a,
+                description: archived.description && archived.description.length > a.description?.length ? archived.description : a.description,
+                fullText: archived.fullText || a.fullText,
+                paragraphs: archived.paragraphs?.length ? archived.paragraphs : a.paragraphs,
+                keyTakeaways: archived.keyTakeaways?.length ? archived.keyTakeaways : a.keyTakeaways,
+                ministry: archived.ministry || a.ministry,
+                images: archived.images?.length ? archived.images : a.images,
+              };
+            }
+            return a;
+          });
+        }
+        // Background upsert new articles
+        upsertArticles(articles).catch(() => {});
+      } catch {}
+    }
+
+    // 4. Fallback to Supabase historical archive if scraper failed
     if ((!Array.isArray(articles) || articles.length === 0) && isSupabaseConfigured()) {
       try {
-        const dbResult = await getDbArticles({ lang, category, search, limit: 25 });
+        const dbResult = await getDbArticles({ lang, category, search, limit: 30 });
         if (dbResult?.articles?.length > 0) {
           articles = dbResult.articles;
         }
       } catch {}
     }
 
-    // 4. Fallback to bundled dataset
+    // 5. Fallback to bundled dataset
     if (!Array.isArray(articles) || articles.length === 0) {
       articles = getFallbackNews(lang);
     }
@@ -101,7 +124,7 @@ export default async function handler(req, res) {
     });
   } catch (error) {
     console.error('Error in /api/news handler:', error);
-    const lang = req.query?.lang || 'hi';
+    const lang = getSafeLang(req.query?.lang);
     const fallback = getFallbackNews(lang);
     return res.status(200).json({
       success: true,

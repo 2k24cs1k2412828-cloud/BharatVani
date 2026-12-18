@@ -28,10 +28,11 @@ import {
   GraduationCap,
   Shield
 } from 'lucide-react';
-import { translations } from '../translations';
+import { translations, getTranslation } from '../translations';
 import { speakFemaleVoice, stopAllSpeech } from '../utils/voiceEngine';
 import { supabase, isSupabaseClientConfigured } from '../utils/supabaseClient';
 import { INDIAN_STATES } from '../data/indianLocations';
+import { SUPPORTED_LANGUAGES } from '../utils/languages';
 import NewsCard from './NewsCard';
 
 const CITIZEN_ROLES = [
@@ -63,8 +64,9 @@ export default function LandingPage({
   currentUser,
   onAuthSuccess,
 }) {
-  const t = translations[lang] || translations.hi;
+  const t = getTranslation(lang);
   const [playingVoice, setPlayingVoice] = useState(false);
+  const [showAllLandingNews, setShowAllLandingNews] = useState(false);
   
   // Embedded Quick Auth Form State
   const [authTab, setAuthTab] = useState('signin');
@@ -326,31 +328,26 @@ export default function LandingPage({
               </button>
             </div>
 
-            {/* Quick Language Selector Bar */}
+            {/* Quick Language Selector Bar (All 11 Official Indian Languages) */}
             <div style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '0.4rem',
+              gap: '0.35rem',
               background: 'var(--bg-subtle)',
-              padding: '3px',
+              padding: '3px 6px',
               borderRadius: 'var(--radius-sm)',
               border: '1px solid var(--border-color)',
+              flexWrap: 'wrap',
             }}>
-              <Globe size={14} style={{ margin: '0 4px', color: 'var(--gov-navy)' }} />
-              {[
-                { code: 'hi', label: 'हिन्दी' },
-                { code: 'en', label: 'English' },
-                { code: 'ta', label: 'தமிழ்' },
-                { code: 'te', label: 'తెలుగు' },
-                { code: 'gu', label: 'ગુજરાતી' },
-              ].map((item) => (
+              <Globe size={14} style={{ margin: '0 2px', color: 'var(--gov-navy)' }} />
+              {SUPPORTED_LANGUAGES.slice(0, 5).map((item) => (
                 <button
                   key={item.code}
                   type="button"
                   onClick={() => setLang(item.code)}
                   style={{
-                    padding: '0.3rem 0.6rem',
-                    fontSize: '0.78rem',
+                    padding: '0.3rem 0.55rem',
+                    fontSize: '0.76rem',
                     fontWeight: lang === item.code ? '700' : '500',
                     color: lang === item.code ? '#ffffff' : 'var(--text-secondary)',
                     background: lang === item.code ? 'var(--gov-navy)' : 'transparent',
@@ -360,9 +357,30 @@ export default function LandingPage({
                     transition: 'all var(--transition-fast)',
                   }}
                 >
-                  {item.label}
+                  {item.name}
                 </button>
               ))}
+              <select
+                value={lang}
+                onChange={(e) => setLang(e.target.value)}
+                aria-label="More Indian Languages"
+                style={{
+                  padding: '0.28rem 0.45rem',
+                  fontSize: '0.76rem',
+                  fontWeight: '700',
+                  color: 'var(--gov-navy)',
+                  background: 'var(--bg-primary)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 'var(--radius-sm)',
+                  cursor: 'pointer',
+                }}
+              >
+                {SUPPORTED_LANGUAGES.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.name} ({item.englishName})
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>
@@ -974,7 +992,7 @@ export default function LandingPage({
             </div>
 
             <div className="news-grid">
-              {articles.slice(0, 6).map((art) => (
+              {(showAllLandingNews ? articles : articles.slice(0, 6)).map((art) => (
                 <NewsCard
                   key={art.id || art.prid}
                   article={art}
@@ -988,7 +1006,19 @@ export default function LandingPage({
               ))}
             </div>
 
-            <div style={{ textAlign: 'center', marginTop: '2.5rem' }}>
+            <div style={{ textAlign: 'center', marginTop: '2.5rem', display: 'flex', justifyContent: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+              {articles.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllLandingNews((prev) => !prev)}
+                  className="btn btn-secondary"
+                  style={{ padding: '0.75rem 1.5rem', fontSize: '0.95rem', fontWeight: '700' }}
+                >
+                  {showAllLandingNews
+                    ? (lang === 'hi' ? 'कम समाचार दिखाएं' : 'Show Fewer Releases')
+                    : (lang === 'hi' ? `सभी ${articles.length} समाचार यहीं देखें` : `Show All ${articles.length} Live Releases Here`)}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onExploreNews}

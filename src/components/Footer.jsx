@@ -1,9 +1,9 @@
 import React from 'react';
 import { ShieldCheck, Heart, ExternalLink, Sprout, Terminal } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 
 export default function Footer({ lang, mode, onOpenLanding }) {
-  const t = translations[lang];
+  const t = getTranslation(lang);
 
   return (
     <footer style={{

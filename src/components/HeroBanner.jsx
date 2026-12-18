@@ -1,6 +1,6 @@
 import React from 'react';
 import { Volume2, ChevronRight, Building2, ShieldCheck, Film, Check } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 import { THEME_VISUALS, resolveContextualVisuals } from '../../server/geminiService';
 
 export default function HeroBanner({
@@ -15,7 +15,7 @@ export default function HeroBanner({
 }) {
   if (!article) return null;
 
-  const t = translations[lang];
+  const t = getTranslation(lang);
   const isThisAudioPlaying = isPlaying && currentAudioId === article.id;
   const visuals = resolveContextualVisuals ? resolveContextualVisuals(article) : (THEME_VISUALS[article.category] || THEME_VISUALS.governance);
   const heroImage = visuals[0];

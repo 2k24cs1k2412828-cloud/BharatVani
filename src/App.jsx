@@ -31,10 +31,11 @@ import LanguageSelectionModal from './components/LanguageSelectionModal';
 import AuthModal from './components/AuthModal';
 import ProfileModal from './components/ProfileModal';
 
-import { translations } from './translations';
+import { translations, getTranslation } from './translations';
 import { speakFemaleVoice, stopAllSpeech, pauseSpeech, resumeSpeech } from './utils/voiceEngine';
 import { subscribeToLiveNews, supabase, isSupabaseClientConfigured, fetchArticlesDirectlyFromSupabase } from './utils/supabaseClient';
 import { getFallbackNews } from './data/fallbackNews';
+import { getLangMeta } from './utils/languages';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
@@ -92,12 +93,13 @@ export default function App() {
     rate: 1,
   });
 
-  const t = translations[lang];
+  const t = getTranslation(lang);
 
   // Sync settings to localStorage and HTML DOM
   useEffect(() => {
     localStorage.setItem('pib_lang', lang);
     document.documentElement.setAttribute('lang', lang);
+    document.documentElement.setAttribute('dir', getLangMeta(lang).dir || 'ltr');
   }, [lang]);
 
   useEffect(() => {
@@ -146,6 +148,54 @@ export default function App() {
     }
   }, []);
 
+  // Background Batch Summarization: ensures ALL news items (not just first 5-6) get whole summaries
+  const enrichArticleSummaries = async (articlesList = [], targetLang = 'hi') => {
+    const needsSummary = articlesList.filter((a) => {
+      const desc = a.description || '';
+      const isStubDesc =
+        desc.startsWith('भारत सरकार द्वारा जारी आधिकारिक प्रेस विज्ञप्ति:') ||
+        desc.startsWith('Official press release from Government of India regarding') ||
+        desc.length < 40;
+      return isStubDesc && (!a.wholeSummary || a.wholeSummary.length < 40);
+    });
+
+    if (needsSummary.length === 0) return;
+
+    const apiKey = typeof window !== 'undefined' ? (localStorage.getItem('pib_gemini_key') || '') : '';
+    const BATCH_SIZE = 10;
+
+    for (let i = 0; i < needsSummary.length; i += BATCH_SIZE) {
+      const chunk = needsSummary.slice(i, i + BATCH_SIZE);
+      try {
+        const res = await axios.post(
+          `${API_BASE}/api/news/summarize`,
+          { articles: chunk, lang: targetLang, apiKey },
+          { timeout: 22000 }
+        );
+        if (res.data?.success && Array.isArray(res.data.data)) {
+          const sumMap = new Map(res.data.data.map((s) => [String(s.prid || s.id), s]));
+          setArticles((prev) =>
+            prev.map((item) => {
+              const match = sumMap.get(String(item.prid || item.id));
+              if (match && match.wholeSummary) {
+                return {
+                  ...item,
+                  description: match.wholeSummary,
+                  wholeSummary: match.wholeSummary,
+                  keyTakeaways: match.keyTakeaways?.length ? match.keyTakeaways : item.keyTakeaways,
+                };
+              }
+              return item;
+            })
+          );
+        }
+      } catch (err) {
+        console.warn('Background summary enrichment notice:', err.message);
+        break;
+      }
+    }
+  };
+
   // Fetch News Feed from API or Supabase or Fallback
   const fetchNews = async (force = false) => {
     if (force) setIsRefreshing(true);
@@ -153,10 +203,10 @@ export default function App() {
 
     let loadedArticles = [];
 
-    // 1. Attempt to fetch from Backend API
+    // 1. Attempt to fetch from Backend API (generous timeout for multilingual batch translation)
     try {
       const res = await axios.get(`${API_BASE}/api/news?lang=${lang}&force=${force}`, {
-        timeout: 4000,
+        timeout: 15000,
       });
       if (res.data && res.data.success && Array.isArray(res.data.data) && res.data.data.length > 0) {
         loadedArticles = res.data.data;
@@ -185,6 +235,9 @@ export default function App() {
     setArticles(loadedArticles);
     setLoading(false);
     setIsRefreshing(false);
+
+    // 4. Enrich ALL articles in background so every card & storyboard has a full summary
+    enrichArticleSummaries(loadedArticles, lang);
   };
 
   useEffect(() => {

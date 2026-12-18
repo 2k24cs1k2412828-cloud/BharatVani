@@ -11,7 +11,8 @@ import {
   LogIn,
   Compass
 } from 'lucide-react';
-import { translations } from '../translations';
+import { translations, getTranslation } from '../translations';
+import { SUPPORTED_LANGUAGES } from '../utils/languages';
 
 export default function Navbar({
   lang,
@@ -33,7 +34,7 @@ export default function Navbar({
   onOpenLanguageModal,
   onOpenLanding,
 }) {
-  const t = translations[lang];
+  const t = getTranslation(lang);
 
   const cycleTheme = () => {
     if (theme === 'light') setTheme('dark');
@@ -209,15 +210,9 @@ export default function Navbar({
                 size={13}
                 onClick={onOpenLanguageModal}
                 style={{ color: 'var(--gov-navy)', margin: '0 2px 0 5px', flexShrink: 0, cursor: 'pointer' }}
-                title="Change Language"
+                title="Change Language (11 Indian Languages)"
               />
-              {[
-                { code: 'hi', label: 'हिन्दी' },
-                { code: 'en', label: 'English' },
-                { code: 'ta', label: 'தமிழ்' },
-                { code: 'te', label: 'తెలుగు' },
-                { code: 'gu', label: 'ગુજરાતી' },
-              ].map((item) => (
+              {SUPPORTED_LANGUAGES.slice(0, 4).map((item) => (
                 <button
                   key={item.code}
                   onClick={() => setLang(item.code)}
@@ -232,9 +227,31 @@ export default function Navbar({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {item.label}
+                  {item.name}
                 </button>
               ))}
+              <select
+                value={lang}
+                onChange={(e) => setLang(e.target.value)}
+                aria-label="Select Indian Language"
+                style={{
+                  padding: '0.25rem 0.35rem',
+                  fontSize: '0.74rem',
+                  fontWeight: '700',
+                  color: 'var(--gov-navy)',
+                  background: 'transparent',
+                  border: 'none',
+                  borderLeft: '1px solid var(--border-color)',
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+              >
+                {SUPPORTED_LANGUAGES.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.name} ({item.englishName})
+                  </option>
+                ))}
+              </select>
             </div>
 
             {/* Reading Mode Switcher (Kisan / Pro) */}

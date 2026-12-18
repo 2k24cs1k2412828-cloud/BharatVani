@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Key, X, Check, ExternalLink, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 
 export default function ApiKeyModal({
   isOpen,
@@ -11,7 +11,7 @@ export default function ApiKeyModal({
 }) {
   if (!isOpen) return null;
 
-  const t = translations[lang];
+  const t = getTranslation(lang);
   const [inputVal, setInputVal] = useState(apiKey || '');
   const [savedSuccess, setSavedSuccess] = useState(false);
 

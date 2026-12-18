@@ -9,7 +9,7 @@ import {
   Landmark,
   Bookmark
 } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 
 const CATEGORIES_CONFIG = [
   { key: 'all', icon: Layers },
@@ -28,7 +28,7 @@ export default function CategoryPills({
   lang,
   bookmarkCount = 0,
 }) {
-  const t = translations[lang];
+  const t = getTranslation(lang);
 
   return (
     <div style={{

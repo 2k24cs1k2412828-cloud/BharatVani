@@ -2,9 +2,9 @@ import { fetchArticleDetail } from '../../server/scraper.js';
 import { getFallbackNews } from '../../src/data/fallbackNews.js';
 import { getArticleById, saveArticleDetail } from '../../server/dbService.js';
 import { isSupabaseConfigured } from '../../server/supabaseClient.js';
+import { getSafeLang } from '../../server/languages.js';
 
 export default async function handler(req, res) {
-  // Universal CORS
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
@@ -19,8 +19,9 @@ export default async function handler(req, res) {
   }
 
   try {
-    const prid = req.query.prid || req.query.id;
-    const lang = ['hi', 'en', 'ta', 'te', 'gu'].includes(req.query.lang) ? req.query.lang : 'hi';
+    const rawPrid = req.query.prid || req.query.id;
+    const prid = String(rawPrid || '').split('_')[0];
+    const lang = getSafeLang(req.query.lang);
 
     if (!prid) {
       return res.status(400).json({ success: false, message: 'PRID parameter is required' });
@@ -40,7 +41,7 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. If not archived yet, fetch from live PIB
+    // 2. If not archived yet, fetch from live PIB (and translate to requested language if needed)
     if (!detail) {
       try {
         detail = await fetchArticleDetail(prid, lang);

@@ -1,5 +1,6 @@
 import https from 'https';
 import axios from 'axios';
+import { getLangMeta, getSafeLang } from '../server/languages.js';
 
 // In-memory cache for serverless invocation reuse
 const ttsCache = new Map();
@@ -21,7 +22,8 @@ export default async function handler(req, res) {
 
   try {
     const text = (req.query.text || '').trim();
-    const lang = req.query.lang || 'hi';
+    const lang = getSafeLang(req.query.lang || 'hi');
+    const langMeta = getLangMeta(lang);
 
     if (!text) {
       return res.status(400).send('Text parameter is required');
@@ -49,7 +51,7 @@ export default async function handler(req, res) {
       return res.send(cached);
     }
 
-    const googleLang = lang === 'en' ? 'en-IN' : lang;
+    const googleLang = langMeta.ttsCode || (lang === 'en' ? 'en-IN' : lang);
     const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${googleLang}&client=tw-ob&q=${encodeURIComponent(
       cleanText
     )}`;

@@ -232,18 +232,27 @@ export async function saveArticleDetail(prid, lang, detail) {
 }
 
 /**
+ * Normalize composite article ID `${prid}_${lang}` so foreign keys always match `articles.id`
+ */
+function normalizeArticleRowId(articleId, lang = 'hi') {
+  const str = String(articleId || '');
+  return str.includes('_') ? str : `${str}_${lang || 'hi'}`;
+}
+
+/**
  * Get cached Fact-Checking report for an article
  */
 export async function getFactReport(articleId, lang = 'hi') {
   if (!isSupabaseConfigured() || !articleId) return null;
 
   try {
+    const rowId = normalizeArticleRowId(articleId, lang);
     const { data, error } = await supabase
       .from('fact_reports')
       .select('*')
-      .eq('article_id', articleId)
+      .eq('article_id', rowId)
       .eq('lang', lang)
-      .single();
+      .maybeSingle();
 
     if (error || !data) return null;
 
@@ -266,9 +275,10 @@ export async function saveFactReport(articleId, lang, report) {
   if (!isSupabaseConfigured() || !articleId || !report) return false;
 
   try {
+    const rowId = normalizeArticleRowId(articleId, lang);
     const { error } = await supabase.from('fact_reports').upsert(
       {
-        article_id: articleId,
+        article_id: rowId,
         lang: lang || 'hi',
         atomic_claims: report.atomicClaims || [],
         deterministic_figures: report.deterministicFigures || [],
@@ -296,12 +306,13 @@ export async function getStoryboard(articleId, lang = 'hi') {
   if (!isSupabaseConfigured() || !articleId) return null;
 
   try {
+    const rowId = normalizeArticleRowId(articleId, lang);
     const { data, error } = await supabase
       .from('storyboards')
       .select('*')
-      .eq('article_id', articleId)
+      .eq('article_id', rowId)
       .eq('lang', lang)
-      .single();
+      .maybeSingle();
 
     if (error || !data) return null;
 
@@ -323,9 +334,10 @@ export async function saveStoryboard(articleId, lang, storyboard) {
   if (!isSupabaseConfigured() || !articleId || !storyboard) return false;
 
   try {
+    const rowId = normalizeArticleRowId(articleId, lang);
     const { error } = await supabase.from('storyboards').upsert(
       {
-        article_id: articleId,
+        article_id: rowId,
         lang: lang || 'hi',
         title: storyboard.title || '',
         category: storyboard.category || 'governance',

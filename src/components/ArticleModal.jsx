@@ -17,7 +17,7 @@ import {
   FileText,
   FileCheck
 } from 'lucide-react';
-import { translations } from '../translations';
+import { translations, getTranslation } from '../translations';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
@@ -36,7 +36,7 @@ export default function ArticleModal({
 }) {
   if (!article) return null;
 
-  const t = translations[lang] || {};
+  const t = getTranslation(lang);
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -47,21 +47,19 @@ export default function ArticleModal({
 
   useEffect(() => {
     let isMounted = true;
-    if (API_BASE) {
-      setLoading(true);
-      axios.get(`${API_BASE}/api/news/detail?prid=${article.prid || article.id}&lang=${lang}`, { timeout: 3000 })
-        .then((res) => {
-          if (isMounted && res.data.success) {
-            setDetail(res.data.data);
-          }
-        })
-        .catch((err) => {
-          console.warn('Backend detail unavailable, using enriched client narrative:', err.message);
-        })
-        .finally(() => {
-          if (isMounted) setLoading(false);
-        });
-    }
+    setLoading(true);
+    axios.get(`${API_BASE}/api/news/detail?prid=${article.prid || article.id}&lang=${lang}`, { timeout: 10000 })
+      .then((res) => {
+        if (isMounted && res.data?.success) {
+          setDetail(res.data.data);
+        }
+      })
+      .catch((err) => {
+        console.warn('Backend detail unavailable, using enriched client narrative:', err.message);
+      })
+      .finally(() => {
+        if (isMounted) setLoading(false);
+      });
 
     return () => {
       isMounted = false;

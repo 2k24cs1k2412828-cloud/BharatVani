@@ -7,7 +7,7 @@ import {
   ExternalLink, 
   Check
 } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 import { generateFallbackFactReport } from '../data/fallbackNews';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
@@ -19,7 +19,7 @@ export default function FactSheetModal({
 }) {
   if (!article) return null;
 
-  const t = translations[lang];
+  const t = getTranslation(lang);
   const [factData, setFactData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedFigure, setSelectedFigure] = useState(null);
@@ -31,7 +31,7 @@ export default function FactSheetModal({
     axios.post(`${API_BASE}/api/news/factcheck`, {
       article,
       lang,
-    }, { timeout: 4000 })
+    }, { timeout: 12000 })
       .then((res) => {
         if (isMounted && res.data.success) {
           setFactData(res.data.data);

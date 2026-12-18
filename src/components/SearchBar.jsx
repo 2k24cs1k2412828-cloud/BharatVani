@@ -1,6 +1,6 @@
 import React from 'react';
 import { Search, X } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 
 export default function SearchBar({
   searchQuery,
@@ -8,7 +8,7 @@ export default function SearchBar({
   lang,
   totalResults,
 }) {
-  const t = translations[lang];
+  const t = getTranslation(lang);
 
   return (
     <div style={{

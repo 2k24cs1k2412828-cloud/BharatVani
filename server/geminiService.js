@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getLangMeta, getSafeLang } from './languages.js';
 
 // ==============================================================================
 // 🇮🇳 HIGH-FIDELITY MULTILINGUAL HEADLINE VISUAL REPOSITORY (300+ Verified Images)
@@ -450,107 +451,320 @@ export function resolveContextualVisuals(article = {}) {
   ];
 }
 
-// Fallback storyboard generator with exact scene-matched visuals
-export function generateFallbackStoryboard(article, lang = 'hi') {
-  const safeLang = ['hi', 'en', 'ta', 'te', 'gu'].includes(lang) ? lang : 'hi';
-  const cat = article.category || 'governance';
-  const desc = article.description || article.title;
+// Deterministic extractive whole-article summary fallback (works offline without API key)
+export function buildExtractiveSummary(article = {}, lang = 'hi') {
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
+  const ministry = article.ministry || meta.defaultMinistry;
+  const paragraphs = Array.isArray(article.paragraphs)
+    ? article.paragraphs.filter((p) => p && p.trim().length > 25 && !p.startsWith('***'))
+    : [];
 
-  const defaultMinistries = {
-    hi: 'भारत सरकार',
-    en: 'Government of India',
-    ta: 'இந்திய அரசு',
-    te: 'భారత ప్రభుత్వం',
-    gu: 'ભારત સરકાર',
+  let wholeSummary = '';
+  if (paragraphs.length > 0) {
+    wholeSummary = paragraphs.slice(0, 4).join(' ');
+    if (wholeSummary.length > 650) {
+      wholeSummary = wholeSummary.slice(0, 647).trim() + '...';
+    }
+  } else if (article.fullText && article.fullText.length > 40) {
+    wholeSummary = article.fullText.slice(0, 600).trim();
+  } else {
+    wholeSummary = article.description || article.title || '';
+  }
+
+  const keyTakeaways = [];
+  if (paragraphs.length > 0) {
+    for (const p of paragraphs.slice(0, 5)) {
+      const firstSentence = p.split(/[।\.!\?]/)[0]?.trim();
+      if (firstSentence && firstSentence.length > 20) {
+        keyTakeaways.push(firstSentence.slice(0, 180));
+      }
+      if (keyTakeaways.length >= 4) break;
+    }
+  }
+  if (keyTakeaways.length === 0) {
+    if (Array.isArray(article.keyTakeaways) && article.keyTakeaways.length > 0) {
+      keyTakeaways.push(...article.keyTakeaways.slice(0, 4));
+    } else {
+      keyTakeaways.push(article.title || '');
+      if (article.description && article.description !== article.title) {
+        keyTakeaways.push(article.description);
+      }
+      keyTakeaways.push(`${ministry}`);
+    }
+  }
+
+  return {
+    wholeSummary,
+    keyTakeaways,
+    source: 'Extractive Smart Summarizer',
   };
+}
 
-  const ministry = article.ministry || defaultMinistries[safeLang] || 'Government of India';
+// Stage 1: Generate a comprehensive whole-article summary from full press release text
+export async function summarizeFullArticle(article = {}, apiKey = '', lang = 'hi') {
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
+  const keyToUse = apiKey || process.env.GEMINI_API_KEY;
+  const fullContent =
+    article.fullText ||
+    (Array.isArray(article.paragraphs) && article.paragraphs.length > 0
+      ? article.paragraphs.join('\n\n')
+      : '') ||
+    article.description ||
+    article.title ||
+    '';
 
-  // Scene 1: Breaking Announcement
-  const scene1Titles = {
+  if (!keyToUse || typeof keyToUse !== 'string' || keyToUse.trim() === '') {
+    return buildExtractiveSummary(article, safeLang);
+  }
+
+  const prompt = `You are a senior Indian Government Press Information Bureau (PIB) editor.
+Read the ENTIRE press release below and generate a complete, comprehensive summary strictly in ${meta.promptName}.
+
+Title: "${article.title || ''}"
+Ministry: "${article.ministry || meta.defaultMinistry}"
+Category: "${article.category || 'governance'}"
+Full Press Release Text:
+"""
+${fullContent.slice(0, 6000)}
+"""
+
+Requirements:
+1. "wholeSummary": Write a clear, factual, comprehensive 3 to 5 sentence summary covering ALL major announcements, schemes, numbers, beneficiaries, and directives across the entire press release in ${meta.promptName}. Do NOT invent anything outside the text.
+2. "keyTakeaways": Return an array of 3 to 5 crisp, high-impact bullet takeaways in ${meta.promptName} covering the core facts of the whole release.
+
+Return ONLY valid JSON:
+{
+  "wholeSummary": "...",
+  "keyTakeaways": ["...", "...", "..."]
+}`;
+
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${keyToUse.trim()}`;
+    const response = await axios.post(
+      url,
+      {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.15,
+          maxOutputTokens: 2048,
+          responseMimeType: 'application/json',
+        },
+      },
+      { timeout: 14000 }
+    );
+
+    let raw = response.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    raw = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const parsed = JSON.parse(raw);
+
+    if (parsed && parsed.wholeSummary) {
+      return {
+        wholeSummary: parsed.wholeSummary.trim(),
+        keyTakeaways: Array.isArray(parsed.keyTakeaways) && parsed.keyTakeaways.length > 0
+          ? parsed.keyTakeaways
+          : buildExtractiveSummary(article, safeLang).keyTakeaways,
+        source: 'Google Gemini 2.5 Flash',
+      };
+    }
+  } catch (err) {
+    console.warn('[Gemini Service] Whole-article summary fallback:', err.message);
+  }
+
+  return buildExtractiveSummary(article, safeLang);
+}
+
+// Batch-summarize an array of articles so every single news card gets a real summary (not just first 5-6)
+export async function summarizeArticlesBatch(articles = [], apiKey = '', lang = 'hi') {
+  if (!Array.isArray(articles) || articles.length === 0) return [];
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
+  const keyToUse = apiKey || process.env.GEMINI_API_KEY;
+
+  if (!keyToUse || typeof keyToUse !== 'string' || keyToUse.trim() === '') {
+    return articles.map((a) => ({
+      id: a.id || a.prid,
+      prid: a.prid || a.id,
+      ...buildExtractiveSummary(a, safeLang),
+    }));
+  }
+
+  const results = [];
+  const CHUNK_SIZE = 15;
+
+  for (let start = 0; start < articles.length; start += CHUNK_SIZE) {
+    const chunk = articles.slice(start, start + CHUNK_SIZE);
+    const inputList = chunk.map((a, idx) => ({
+      i: idx,
+      id: a.id || a.prid,
+      title: a.title || '',
+      text: (
+        a.fullText ||
+        (Array.isArray(a.paragraphs) && a.paragraphs.length > 0 ? a.paragraphs.join(' ') : '') ||
+        a.description ||
+        a.title ||
+        ''
+      ).slice(0, 800),
+    }));
+
+    try {
+      const prompt = `Summarize EVERY SINGLE news release in the JSON array below strictly in ${meta.promptName} for citizens and farmers.
+For each item, produce:
+- "i": exact input index
+- "wholeSummary": clear 2-3 sentence informative summary capturing the concrete announcement and public impact (NOT just repeating the headline)
+- "keyTakeaways": 2-3 crisp factual bullet points
+
+Input:
+${JSON.stringify(inputList)}
+
+Return ONLY a valid JSON array of objects with keys "i", "wholeSummary", and "keyTakeaways".`;
+
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${keyToUse.trim()}`;
+      const response = await axios.post(
+        url,
+        {
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 4096,
+            responseMimeType: 'application/json',
+          },
+        },
+        { timeout: 15000 }
+      );
+
+      let raw = response.data?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+      raw = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(raw);
+
+      if (Array.isArray(parsed)) {
+        chunk.forEach((a, idx) => {
+          const match = parsed.find((p) => p.i === idx) || parsed[idx];
+          const fb = buildExtractiveSummary(a, safeLang);
+          results.push({
+            id: a.id || a.prid,
+            prid: a.prid || a.id,
+            wholeSummary: match?.wholeSummary?.trim() || fb.wholeSummary,
+            keyTakeaways: Array.isArray(match?.keyTakeaways) && match.keyTakeaways.length > 0 ? match.keyTakeaways : fb.keyTakeaways,
+          });
+        });
+        continue;
+      }
+    } catch (err) {
+      console.warn('[Gemini Service] Batch summarize fallback:', err.message);
+    }
+
+    chunk.forEach((a) => {
+      const fb = buildExtractiveSummary(a, safeLang);
+      results.push({
+        id: a.id || a.prid,
+        prid: a.prid || a.id,
+        ...fb,
+      });
+    });
+  }
+
+  return results;
+}
+
+// Fallback storyboard generator with exact scene-matched visuals & whole-summary awareness
+export function generateFallbackStoryboard(article, lang = 'hi') {
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
+  const cat = article.category || 'governance';
+  const summaryData = buildExtractiveSummary(article, safeLang);
+  const wholeSummary = article.wholeSummary || summaryData.wholeSummary;
+  const takeaways = Array.isArray(article.keyTakeaways) && article.keyTakeaways.length > 0
+    ? article.keyTakeaways
+    : summaryData.keyTakeaways;
+  const ministry = article.ministry || meta.defaultMinistry;
+
+  const scene1Headlines = {
     hi: '🚨 मुख्य सरकारी घोषणा एवं फैसला',
     en: '🚨 Official Government Update',
+    bn: '🚨 সরকারি গুরুত্বপূর্ণ ঘোষণা',
+    mr: '🚨 महत्त्वाची सरकारी घोषणा',
     ta: '🚨 முக்கிய அரசு அறிவிப்பு மற்றும் முடிவு',
     te: '🚨 ముఖ్యమైన ప్రభుత్వ ప్రకటన',
     gu: '🚨 મહત્વપૂર્ણ સરકારી જાહેરાત અને નિર્ણય',
+    kn: '🚨 ಪ್ರಮುಖ ಸರ್ಕಾರಿ ಘೋಷಣೆ',
+    ml: '🚨 പ്രധാന സർക്കാർ പ്രഖ്യാപനം',
+    pa: '🚨 ਮੁੱਖ ਸਰਕਾਰੀ ਐਲਾਨ',
+    ur: '🚨 اہم سرکاری اعلان',
   };
-  const scene1Narrations = {
-    hi: `नमस्कार! ${ministry} द्वारा इस महत्वपूर्ण विज्ञप्ति में मुख्य घोषणा की गई है: ${article.title}`,
-    en: `Hello and welcome! A major announcement by the ${ministry}: ${article.title}`,
-    ta: `வணக்கம்! ${ministry} வெளியிட்டுள்ள முக்கிய செய்தி அறிவிப்பு: ${article.title}`,
-    te: `నమస్కారం! ${ministry} విడుదల చేసిన ముఖ్యమైన పత్రికా ప్రకటన: ${article.title}`,
-    gu: `નમસ્તે! ${ministry} દ્વારા જારી કરાયેલ મહત્વપૂર્ણ જાહેરાત: ${article.title}`,
+
+  const scene2Headlines = {
+    hi: '🌾 मुख्य विवरण एवं लाभार्थी प्रभाव',
+    en: '🌾 Core Summary & Citizen Impact',
+    bn: '🌾 মূল সারাংশ ও নাগরিক সুবিধা',
+    mr: '🌾 मुख्य सारांश व लाभार्थी प्रभाव',
+    ta: '🌾 உழவர் நலன் & நேரடி பலன்கள்',
+    te: '🌾 ముఖ్య అంశాలు & ప్రయోజనాలు',
+    gu: '🌾 મુખ્ય સારાંશ અને લાભાર્થી ફાયદો',
+    kn: '🌾 ಪ್ರಮುಖ ಸಾರಾಂಶ ಮತ್ತು ಪ್ರಯೋಜನಗಳು',
+    ml: '🌾 പ്രധാന സംഗ്രഹവും പ്രയോജനങ്ങളും',
+    pa: '🌾 ਮੁੱਖ ਸਾਰ ਅਤੇ ਨਾਗਰਿਕ ਲਾਭ',
+    ur: '🌾 بنیادی خلاصہ اور عوامی فوائد',
   };
+
+  const scene3Headlines = {
+    hi: '🌐 आधिकारिक विवरण एवं निष्कर्ष',
+    en: '🌐 Official Verification & Next Steps',
+    bn: '🌐 সরকারি যাচাই ও পরবর্তী পদক্ষেপ',
+    mr: '🌐 अधिकृत पडताळणी व पुढील माहिती',
+    ta: '🌐 அதிகாரப்பூர்வ சரிபார்ப்பு & வழிகாட்டுதல்',
+    te: '🌐 అధికారిక ధృవీకరణ & వివరాలు',
+    gu: '🌐 સત્તાવાર ચકાસણી અને વિગતો',
+    kn: '🌐 ಅಧಿಕೃತ ಪರಿಶೀಲನೆ ಮತ್ತು ವಿವರಗಳು',
+    ml: '🌐 ഔദ്യോഗിക പരിശോധനയും വിശദാംശങ്ങളും',
+    pa: '🌐 ਅਧਿਕਾਰਤ ਪੁਸ਼ਟੀ ਅਤੇ ਵੇਰਵੇ',
+    ur: '🌐 سرکاری تصدیق اور تفصیلات',
+  };
+
+  const summaryChunks = wholeSummary
+    .split(/(?<=[।\.!\?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 15);
+
+  const leadNarration = summaryChunks[0] || `${ministry}: ${article.title}`;
+  const midNarration = summaryChunks.slice(1, 3).join(' ') || takeaways.slice(0, 2).join('. ') || wholeSummary;
+  const endNarration = summaryChunks.slice(3).join(' ') || takeaways[takeaways.length - 1] || `${meta.defaultMinistry} — ${article.title}`;
 
   const scene1 = {
     sceneIndex: 1,
-    headline: scene1Titles[safeLang] || scene1Titles.hi,
-    narration: scene1Narrations[safeLang] || scene1Narrations.hi,
+    headline: scene1Headlines[safeLang] || scene1Headlines.en,
+    narration: leadNarration,
     keyPoints: [
       `🏛️ ${ministry}`,
-      `📌 ${cat.toUpperCase()}`,
+      takeaways[0] || `📌 ${cat.toUpperCase()}`,
     ],
     accentColor: '#1e40af',
-    badge: 'BREAKING',
-    visualImage: resolveSceneSpecificImage(article.title, article.description, article, 0),
-  };
-
-  // Scene 2: Beneficiary & Ground Impact
-  const scene2Titles = {
-    hi: '🌾 मुख्य लाभार्थी एवं योजना प्रभाव',
-    en: '🌾 Beneficiaries & Ground Impact',
-    ta: '🌾 உழவர் நலன் & நேரடி பலன்கள்',
-    te: '🌾 రైతులు & లబ్ధిదారులకు ప్రయోజనాలు',
-    gu: '🌾 ખેડૂતો અને લાભાર્થીઓને સીધો ફાયદો',
-  };
-  const scene2Narrations = {
-    hi: `इस फैसले से नागरिकों को सीधा लाभ मिलेगा। ${desc}`,
-    en: `This policy initiative directly empowers citizens and stakeholders. ${desc}`,
-    ta: `இந்த திட்டத்தால் குடிமக்கள் நேரடி பலன்களைப் பெறுவார்கள். ${desc}`,
-    te: `ఈ నిర్ణయం ద్వారా పౌరులకు ప్రత్యక్ష ప్రయోజనం చేకూరుతుంది. ${desc}`,
-    gu: `આ નિર્ણયથી નાગરિકોને સીધો લાભ મળશે. ${desc}`,
+    badge: 'LEAD SUMMARY',
+    visualImage: resolveSceneSpecificImage(article.title, wholeSummary, article, 0),
   };
 
   const scene2 = {
     sceneIndex: 2,
-    headline: scene2Titles[safeLang] || scene2Titles.hi,
-    narration: scene2Narrations[safeLang] || scene2Narrations.hi,
-    keyPoints: [
-      safeLang === 'hi' ? '⚡ सीधा पारदर्शी लाभ' : '⚡ Direct Transparent Delivery',
-      safeLang === 'hi' ? '📈 जमीनी स्तर पर क्रियान्वयन' : '📈 Ground Level Execution',
-    ],
+    headline: scene2Headlines[safeLang] || scene2Headlines.en,
+    narration: midNarration,
+    keyPoints: takeaways.slice(0, 3),
     accentColor: '#16a34a',
-    badge: 'BENEFIT',
-    visualImage: resolveSceneSpecificImage('योजना विवरण एवं लाभार्थी', desc, article, 1),
-  };
-
-  // Scene 3: Verification & Summary
-  const scene3Titles = {
-    hi: '🌐 आधिकारिक विवरण एवं सत्यापन',
-    en: '🌐 Official Verification & Outreach',
-    ta: '🌐 அதிகாரப்பூர்வ சரிபார்ப்பு & வழிகாட்டுதல்',
-    te: '🌐 అధికారిక ధృవీకరణ & వివరాలు',
-    gu: '🌐 સત્તાવાર ચકાસણી અને વિગતો',
-  };
-  const scene3Narrations = {
-    hi: `विस्तृत विवरण और लाभ प्राप्त करने के लिए आधिकारिक पीआईबी पोर्टल पर यह विज्ञप्ति सत्यापित की जा सकती है।`,
-    en: `For certified documents and complete guidelines, citizens can verify this directly on the official PIB portal.`,
-    ta: `முழுமையான விவரங்கள் மற்றும் வழிகாட்டுதல்களுக்கு அதிகாரப்பூர்வ PIB இணையதளத்தில் சரிபார்க்கலாம்.`,
-    te: `పూర్తి వివరాలు మరియు మార్గదర్శకాల కోసం అధికారిక PIB పోర్టల్‌లో ధృవీకరించుకోవచ్చు.`,
-    gu: `સંપૂર્ણ વિગતો અને માર્ગદર્શિકા માટે સત્તાવાર PIB પોર્ટલ પર ચકાસણી કરી શકાય છે.`,
+    badge: 'KEY DETAILS',
+    visualImage: resolveSceneSpecificImage(takeaways[0] || article.title, midNarration, article, 1),
   };
 
   const scene3 = {
     sceneIndex: 3,
-    headline: scene3Titles[safeLang] || scene3Titles.hi,
-    narration: scene3Narrations[safeLang] || scene3Narrations.hi,
+    headline: scene3Headlines[safeLang] || scene3Headlines.en,
+    narration: endNarration,
     keyPoints: [
-      safeLang === 'hi' ? '✅ 100% सत्यापित विज्ञप्ति' : '✅ 100% Verified Release',
-      safeLang === 'hi' ? '📱 डिजिटल रूप से उपलब्ध' : '📱 Available Online',
+      takeaways[takeaways.length - 1] || '✅ PIB Verified',
+      `🆔 PRID ${article.prid || article.id || ''}`,
     ],
     accentColor: '#f97316',
-    badge: 'SUMMARY',
-    visualImage: resolveSceneSpecificImage('आधिकारिक पोर्टल एवं निष्कर्ष', article.title, article, 2),
+    badge: 'VERIFIED',
+    visualImage: resolveSceneSpecificImage(endNarration, article.title, article, 2),
   };
 
   return {
@@ -558,54 +772,82 @@ export function generateFallbackStoryboard(article, lang = 'hi') {
     source: 'Built-in Smart Engine',
     title: article.title,
     category: cat,
+    wholeSummary,
+    keyTakeaways: takeaways,
     scenes: [scene1, scene2, scene3],
   };
 }
 
-// Generate Storyboard using Google Gemini API with exact scene word-to-image binding
+// Two-Stage Pipeline:
+// Stage 1: Summarize the whole article first -> Stage 2: Build 3-scene storyboard directly from the summarized information
 export async function generateGeminiStoryboard(article, apiKey, lang = 'hi') {
-  const safeLang = ['hi', 'en', 'ta', 'te', 'gu'].includes(lang) ? lang : 'hi';
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
+  const keyToUse = apiKey || process.env.GEMINI_API_KEY;
 
-  if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
-    return generateFallbackStoryboard(article, safeLang);
+  // Stage 1: Ensure we have a comprehensive whole-article summary first
+  let wholeSummary = article.wholeSummary || '';
+  let keyTakeaways = Array.isArray(article.keyTakeaways) && article.keyTakeaways.length > 0 ? article.keyTakeaways : [];
+
+  if (!wholeSummary || wholeSummary.length < 60) {
+    const summaryResult = await summarizeFullArticle(article, keyToUse, safeLang);
+    wholeSummary = summaryResult.wholeSummary;
+    if (summaryResult.keyTakeaways?.length > 0) {
+      keyTakeaways = summaryResult.keyTakeaways;
+    }
+  }
+
+  const enrichedArticle = {
+    ...article,
+    wholeSummary,
+    keyTakeaways,
+  };
+
+  if (!keyToUse || typeof keyToUse !== 'string' || keyToUse.trim() === '') {
+    return generateFallbackStoryboard(enrichedArticle, safeLang);
   }
 
   const cat = article.category || 'governance';
-
-  const languagePromptMap = {
-    hi: 'HINDI (Devanagari script)',
-    en: 'ENGLISH',
-    ta: 'TAMIL (தமிழ் script)',
-    te: 'TELUGU (తెలుగు script)',
-    gu: 'GUJARATI (ગુજરાતી script)',
-  };
-
-  const targetLangStr = languagePromptMap[safeLang] || 'HINDI (Devanagari script)';
-  const fullArticleContent = article.fullText || (Array.isArray(article.paragraphs) && article.paragraphs.length > 0 ? article.paragraphs.join('\n\n') : '') || article.description || '';
+  const targetLangStr = meta.promptName;
+  const fullArticleContent =
+    article.fullText ||
+    (Array.isArray(article.paragraphs) && article.paragraphs.length > 0 ? article.paragraphs.join('\n\n') : '') ||
+    article.description ||
+    '';
 
   const prompt = `
-You are an expert news producer crafting a viral, highly engaging, 3-scene Instagram Reel / YouTube Shorts style visual news bulletin for Indian citizens.
-It should be easily understood by BOTH rural citizens/farmers and urban professionals.
+You are an expert news producer crafting a clear, engaging 3-scene visual news bulletin for Indian citizens.
+You MUST build the 3-scene storyboard directly from the SUMMARIZED ARTICLE INFORMATION below so that all key points of the whole news release are covered accurately.
 
-Article Details:
-Title: "${article.title}"
+Article Title: "${article.title}"
 Category: "${cat}"
-Ministry: "${article.ministry || 'Government of India'}"
-Full Release Text & Context:
-"${fullArticleContent.slice(0, 3000)}"
+Ministry: "${article.ministry || meta.defaultMinistry}"
 
-Create a structured 3-scene video storyboard strictly in ${targetLangStr}.
+WHOLE ARTICLE SUMMARY (Base the storyboard on this summarized information):
+"${wholeSummary}"
+
+KEY TAKEAWAYS:
+${JSON.stringify(keyTakeaways)}
+
+ADDITIONAL FULL TEXT CONTEXT:
+"${fullArticleContent.slice(0, 2500)}"
+
+Create a structured 3-scene video storyboard strictly in ${targetLangStr}:
+- Scene 1: Lead announcement & context from the summary
+- Scene 2: Core facts, numbers, schemes, and citizen/farmer impact from the summary
+- Scene 3: Implementation outlook, next steps, and verified conclusion from the summary
+
 Return ONLY a valid JSON array of 3 scene objects (no markdown, no backticks, just raw JSON array).
 Each scene object MUST have:
-- "headline": (A short, punchy 3-6 word hook with emoji in ${targetLangStr})
-- "narration": (A warm, energetic 1-2 sentence voice script explaining what is happening simply in ${targetLangStr})
-- "keyPoints": (An array of 2-3 short, high-impact bullet badges with emojis in ${targetLangStr})
-- "badge": (A short 1-2 word Reel sticker in ${targetLangStr})
+- "headline": (A short, punchy 4-7 word hook with emoji in ${targetLangStr})
+- "narration": (A clear, factual 2-sentence voice script derived directly from the whole summary in ${targetLangStr})
+- "keyPoints": (An array of 2-3 short, factual bullet badges with emojis in ${targetLangStr})
+- "badge": (A short 1-2 word sticker in ${targetLangStr})
 - "accentColor": (A hex color: "#2563eb", "#16a34a", or "#ea580c")
 `;
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${keyToUse.trim()}`;
 
     const response = await axios.post(
       url,
@@ -640,7 +882,7 @@ Each scene object MUST have:
         if (kpList.length === 0) kpList = ['✅ PIB Verified'];
 
         const h = s.headline || `Scene ${idx + 1}`;
-        const n = s.narration || article.title;
+        const n = s.narration || wholeSummary || article.title;
         const img = resolveSceneSpecificImage(h, n, article, idx);
 
         return {
@@ -656,9 +898,11 @@ Each scene object MUST have:
 
       return {
         success: true,
-        source: 'Google Gemini 2.5 Flash',
+        source: 'Google Gemini 2.5 Flash (Summarized -> Storyboard)',
         title: article.title,
         category: cat,
+        wholeSummary,
+        keyTakeaways,
         scenes: formattedScenes,
       };
     }
@@ -666,5 +910,5 @@ Each scene object MUST have:
     console.error('[Gemini Service] API call failed, falling back to contextual smart engine:', err.response?.data || err.message);
   }
 
-  return generateFallbackStoryboard(article, safeLang);
+  return generateFallbackStoryboard(enrichedArticle, safeLang);
 }

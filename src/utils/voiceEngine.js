@@ -186,9 +186,15 @@ export async function resolveSoundOfTextUrl(text = '', lang = 'hi') {
   const voiceMap = {
     hi: 'hi-IN',
     en: 'en-IN',
+    bn: 'bn-IN',
+    mr: 'mr-IN',
     ta: 'ta-IN',
     te: 'te-IN',
     gu: 'gu-IN',
+    kn: 'kn-IN',
+    ml: 'ml-IN',
+    pa: 'pa-IN',
+    ur: 'ur-PK',
   };
   const voice = voiceMap[lang] || 'hi-IN';
 
@@ -253,9 +259,15 @@ export function getGoogleTtsUrl(text, lang = 'hi', client = 'dict-chrome-ex') {
   const codeMap = {
     hi: 'hi',
     en: 'en-IN',
+    bn: 'bn',
+    mr: 'mr',
     ta: 'ta',
     te: 'te',
     gu: 'gu',
+    kn: 'kn',
+    ml: 'ml',
+    pa: 'pa',
+    ur: 'ur',
   };
   const tl = codeMap[lang] || 'hi';
   const clean = text.trim().slice(0, 180);
@@ -506,9 +518,15 @@ function fallbackToWebSpeech(text, lang, rate, onProgress, onEnd, onError) {
     const localeMap = {
       hi: 'hi-IN',
       en: 'en-IN',
+      bn: 'bn-IN',
+      mr: 'mr-IN',
       ta: 'ta-IN',
       te: 'te-IN',
       gu: 'gu-IN',
+      kn: 'kn-IN',
+      ml: 'ml-IN',
+      pa: 'pa-IN',
+      ur: 'ur-PK',
     };
     const targetLang = localeMap[lang] || 'hi-IN';
     utterance.lang = targetLang;
@@ -575,7 +593,11 @@ function fallbackToWebSpeech(text, lang, rate, onProgress, onEnd, onError) {
 function getBestFemaleVoice(voices, lang) {
   if (!voices || voices.length === 0) return null;
 
-  const targetLocale = lang === 'en' ? 'en-IN' : (lang === 'hi' ? 'hi-IN' : (lang === 'ta' ? 'ta-IN' : (lang === 'te' ? 'te-IN' : 'gu-IN')));
+  const localeMap = {
+    hi: 'hi-IN', en: 'en-IN', bn: 'bn-IN', mr: 'mr-IN', ta: 'ta-IN',
+    te: 'te-IN', gu: 'gu-IN', kn: 'kn-IN', ml: 'ml-IN', pa: 'pa-IN', ur: 'ur-PK',
+  };
+  const targetLocale = localeMap[lang] || 'hi-IN';
 
   // Specific known Indian female neural / natural voice names
   const femaleNames = [

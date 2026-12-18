@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { parseDocumentChunks, extractDeterministicFigures, normalizeText } from './documentParser.js';
 import { linkEntities } from './entityLinker.js';
+import { getLangMeta, getSafeLang } from './languages.js';
 
 // Deterministic Verification Helper: Check if string exists in source chunks
 function verifyEvidenceInSource(quote = '', chunks = []) {
@@ -60,7 +61,8 @@ function verifyEvidenceInSource(quote = '', chunks = []) {
 // Fallback rule-based claim extractor when offline or without LLM key
 function generateRuleBasedClaims(chunks = [], lang = 'hi') {
   const claims = [];
-  const safeLang = ['hi', 'en', 'ta', 'te', 'gu'].includes(lang) ? lang : 'hi';
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
 
   const defaultSubjects = {
     hi: 'भारत सरकार / अधिकृत संस्था',
@@ -93,9 +95,9 @@ function generateRuleBasedClaims(chunks = [], lang = 'hi') {
     claims.push({
       claimId: `C${idx + 1}`,
       statement: text.slice(0, 140),
-      subject: defaultSubjects[safeLang] || defaultSubjects.hi,
-      action: defaultActions[safeLang] || defaultActions.hi,
-      targetQuantity: num || defaultTargets[safeLang] || 'Official Guidelines',
+      subject: defaultSubjects[safeLang] || meta.defaultMinistry || defaultSubjects.en,
+      action: defaultActions[safeLang] || defaultActions.en,
+      targetQuantity: num || defaultTargets[safeLang] || defaultTargets.en,
       evidenceQuote: text,
       status: 'VERIFIED_GROUNDED',
       groundingScore: 100,
@@ -114,8 +116,10 @@ export async function extractAndVerifyFacts({
   lang = 'hi',
   apiKey = '',
 }) {
-  const fullText = rawText || `${article.title}. ${article.description || ''}`;
-  const safeLang = ['hi', 'en', 'ta', 'te', 'gu'].includes(lang) ? lang : 'hi';
+  const articleBody = article.fullText || (Array.isArray(article.paragraphs) && article.paragraphs.length > 0 ? article.paragraphs.join(' ') : '') || article.description || '';
+  const fullText = rawText || `${article.title}. ${articleBody}`;
+  const safeLang = getSafeLang(lang);
+  const meta = getLangMeta(safeLang);
 
   // 1. DETERMINISTIC PASS: Parse Document into verifiable chunks & extract numbers
   const chunks = parseDocumentChunks(fullText);
@@ -124,15 +128,7 @@ export async function extractAndVerifyFacts({
 
   let proposedClaims = [];
   const keyToUse = process.env.GEMINI_API_KEY || apiKey;
-
-  const langNames = {
-    hi: 'Hindi (Devanagari)',
-    en: 'English',
-    ta: 'Tamil (தமிழ் script)',
-    te: 'Telugu (తెలుగు script)',
-    gu: 'Gujarati (ગુજરાતી script)',
-  };
-  const targetLangName = langNames[safeLang] || 'Hindi';
+  const targetLangName = meta.promptName;
 
   // 2. LLM PASS: Propose atomic claims with evidence quotes
   if (keyToUse && typeof keyToUse === 'string' && keyToUse.trim()) {
@@ -209,8 +205,8 @@ Respond ONLY with a JSON array of objects:
     return {
       claimId: claim.claimId || `C${idx + 1}`,
       statement: claim.statement,
-      subject: claim.subject || (isHindi ? 'भारत सरकार' : 'Government of India'),
-      action: claim.action || (isHindi ? 'आधिकारिक सूचना' : 'Official Notice'),
+      subject: claim.subject || meta.defaultMinistry || 'Government of India',
+      action: claim.action || (safeLang === 'hi' ? 'आधिकारिक सूचना' : 'Official Notice'),
       targetQuantity: claim.targetQuantity || 'N/A',
       evidenceQuote: claim.evidenceQuote || quoteVerification.matchedSentence || '',
       status: isFullyGrounded ? 'VERIFIED_GROUNDED' : 'UNVERIFIED_FLAGGED',

@@ -10,7 +10,7 @@ import {
   CheckCircle2,
   Check
 } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 import { THEME_VISUALS, resolveContextualVisuals } from '../../server/geminiService';
 
 export default function NewsCard({
@@ -26,7 +26,7 @@ export default function NewsCard({
   isPlaying = false,
   currentAudioId,
 }) {
-  const t = translations[lang];
+  const t = getTranslation(lang);
   const isThisAudioPlaying = isPlaying && currentAudioId === article.id;
   const isKisan = mode === 'kisan';
 

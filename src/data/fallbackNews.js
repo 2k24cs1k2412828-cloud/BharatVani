@@ -516,8 +516,11 @@ export const FALLBACK_NEWS_BY_LANG = {
 };
 
 export function getFallbackNews(lang = 'hi') {
-  const safeLang = ['hi', 'en', 'ta', 'te', 'gu'].includes(lang) ? lang : 'hi';
-  return FALLBACK_NEWS_BY_LANG[safeLang] || FALLBACK_NEWS_BY_LANG['hi'];
+  const safeLang = ['hi', 'en', 'bn', 'mr', 'ta', 'te', 'gu', 'kn', 'ml', 'pa', 'ur'].includes(lang) ? lang : 'hi';
+  return (FALLBACK_NEWS_BY_LANG[safeLang] || FALLBACK_NEWS_BY_LANG['en'] || FALLBACK_NEWS_BY_LANG['hi']).map((item) => ({
+    ...item,
+    lang: safeLang,
+  }));
 }
 
 // Category-aware high-definition visuals for video & TV b-roll display
@@ -572,24 +575,42 @@ export function getVisualImagesForArticle(article = {}) {
 export function generateFallbackStoryboard(article = {}, lang = 'hi') {
   const isHindi = lang === 'hi';
   const title = article.title || '';
-  const desc = article.description || '';
-  const points = article.keyTakeaways || [desc || title];
+  const paragraphs = Array.isArray(article.paragraphs)
+    ? article.paragraphs.filter((p) => p && p.trim().length > 20)
+    : [];
+  const wholeSummary =
+    article.wholeSummary ||
+    (paragraphs.length > 0 ? paragraphs.slice(0, 4).join(' ').slice(0, 650) : '') ||
+    article.description ||
+    title;
+  const desc = wholeSummary || article.description || '';
+  const points = (Array.isArray(article.keyTakeaways) && article.keyTakeaways.length > 0)
+    ? article.keyTakeaways
+    : (paragraphs.length > 0 ? paragraphs.slice(0, 3).map((p) => p.slice(0, 140)) : [desc || title]);
   const ministry = article.ministry || (isHindi ? 'भारत सरकार' : 'Government of India');
   const visuals = getVisualImagesForArticle(article);
 
+  const summarySentences = wholeSummary
+    .split(/(?<=[।\.!\?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 15);
+
   return {
-    source: 'client_offline_engine',
+    source: 'client_summarizer_engine',
     title: title,
     headline: title,
+    wholeSummary,
+    keyTakeaways: points,
     scenes: [
       {
         sceneNumber: 1,
         title: isHindi ? 'प्रमुख घोषणा' : 'Lead Announcement',
         headline: title,
-        narration: isHindi 
+        narration: summarySentences[0] || (isHindi
           ? `नमस्कार, भारतवाणी पर आपका स्वागत है। ${ministry} की ओर से आज एक महत्वपूर्ण घोषणा की गई है। ${title}`
-          : `Welcome to BharatVani. Here is an important update from the ${ministry}. ${title}`,
+          : `Welcome to BharatVani. Here is an important update from the ${ministry}. ${title}`),
         keyTakeaway: points[0] || desc,
+        keyPoints: points.slice(0, 2),
         statCallout: isHindi ? 'ताज़ा विज्ञप्ति' : 'Official Release',
         recommendedCameraAngle: 'wide_presentation',
         emotion: 'formal_news',
@@ -600,8 +621,9 @@ export function generateFallbackStoryboard(article = {}, lang = 'hi') {
         sceneNumber: 2,
         title: isHindi ? 'मुख्य विवरण एवं लाभ' : 'Key Details & Impact',
         headline: points[0] || (isHindi ? 'योजना के मुख्य बिंदु' : 'Core Highlights'),
-        narration: desc || (isHindi ? 'इस पहल से नागरिकों एवं लक्षित लाभार्थियों को सीधा लाभ मिलेगा।' : 'This initiative aims to deliver direct developmental benefits to citizens across India.'),
+        narration: summarySentences.slice(1, 3).join(' ') || desc || (isHindi ? 'इस पहल से नागरिकों एवं लक्षित लाभार्थियों को सीधा लाभ मिलेगा।' : 'This initiative aims to deliver direct developmental benefits to citizens across India.'),
         keyTakeaway: points[1] || points[0] || desc,
+        keyPoints: points.slice(0, 3),
         statCallout: isHindi ? 'राष्ट्रीय पहल' : 'National Initiative',
         recommendedCameraAngle: 'medium_close_up',
         emotion: 'optimistic',
@@ -612,10 +634,11 @@ export function generateFallbackStoryboard(article = {}, lang = 'hi') {
         sceneNumber: 3,
         title: isHindi ? 'निष्कर्ष एवं भविष्य दृष्टि' : 'Summary & Next Steps',
         headline: isHindi ? 'पारदर्शिता एवं आत्मनिर्भर भारत' : 'Transparency & Empowerment',
-        narration: isHindi
+        narration: summarySentences.slice(3).join(' ') || (isHindi
           ? `अधिक जानकारी के लिए नागरिक आधिकारिक पीआईबी पोर्टल पर पूर्ण विज्ञप्ति पढ़ सकते हैं। धन्यवाद।`
-          : `For more technical details, citizens can refer to the official Press Information Bureau release. Thank you.`,
+          : `For more technical details, citizens can refer to the official Press Information Bureau release. Thank you.`),
         keyTakeaway: isHindi ? 'आधिकारिक स्रोत: प्रेस सूचना ब्यूरो (PIB)' : 'Source: Press Information Bureau (PIB)',
+        keyPoints: [points[points.length - 1] || desc.slice(0, 100), '✅ PIB Verified'],
         statCallout: '100% Verified',
         recommendedCameraAngle: 'close_up_serious',
         emotion: 'concluding',

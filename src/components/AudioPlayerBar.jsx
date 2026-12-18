@@ -1,6 +1,6 @@
 import React from 'react';
 import { Volume2, Pause, Play, Square, X } from 'lucide-react';
-import { translations } from '../translations';
+import { getTranslation } from '../translations';
 
 export default function AudioPlayerBar({
   currentArticle,
@@ -14,7 +14,7 @@ export default function AudioPlayerBar({
 }) {
   if (!currentArticle) return null;
 
-  const t = translations[lang];
+  const t = getTranslation(lang);
 
   return (
     <div className="audio-bar-sticky">

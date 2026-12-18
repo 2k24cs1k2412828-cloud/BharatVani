@@ -1,46 +1,7 @@
 import React, { useState } from 'react';
 import { Globe, Check, ArrowRight, Volume2 } from 'lucide-react';
 import { speakFemaleVoice, stopAllSpeech } from '../utils/voiceEngine';
-
-const LANGUAGES = [
-  {
-    code: 'hi',
-    name: 'हिन्दी',
-    englishName: 'Hindi',
-    greeting: 'नमस्ते! भारतवाणी में आपका स्वागत है।',
-    flag: '🇮🇳',
-    popular: true,
-  },
-  {
-    code: 'en',
-    name: 'English',
-    englishName: 'English',
-    greeting: 'Welcome to BharatVani Government News.',
-    flag: '🌐',
-    popular: true,
-  },
-  {
-    code: 'ta',
-    name: 'தமிழ்',
-    englishName: 'Tamil',
-    greeting: 'வணக்கம்! பாரத்வாணிக்கு உங்களை வரவேற்கிறோம்.',
-    flag: '🏛️',
-  },
-  {
-    code: 'te',
-    name: 'తెలుగు',
-    englishName: 'Telugu',
-    greeting: 'నమస్కారం! భారత్‌వాణికి స్వాగతం.',
-    flag: '🌾',
-  },
-  {
-    code: 'gu',
-    name: 'ગુજરાતી',
-    englishName: 'Gujarati',
-    greeting: 'નમસ્તે! ભારતવાણીમાં તમારું સ્વાગત છે.',
-    flag: '⚡',
-  },
-];
+import { SUPPORTED_LANGUAGES } from '../utils/languages';
 
 export default function LanguageSelectionModal({ currentLang, onSelectLanguage, onComplete, isModal = false }) {
   const [selected, setSelected] = useState(currentLang || 'hi');
@@ -84,7 +45,7 @@ export default function LanguageSelectionModal({ currentLang, onSelectLanguage, 
     >
       <div
         className="gov-auth-card"
-        style={{ maxWidth: '520px' }}
+        style={{ maxWidth: '620px' }}
       >
         {/* Tricolor Accent Ribbon */}
         <div className="tricolor-ribbon">
@@ -121,8 +82,16 @@ export default function LanguageSelectionModal({ currentLang, onSelectLanguage, 
 
         {/* Body Options */}
         <div className="gov-auth-body">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '1.25rem' }}>
-            {LANGUAGES.map((langItem) => {
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))',
+            gap: '8px',
+            marginBottom: '1.25rem',
+            maxHeight: '380px',
+            overflowY: 'auto',
+            paddingRight: '4px',
+          }}>
+            {SUPPORTED_LANGUAGES.map((langItem) => {
               const isSelected = selected === langItem.code;
               return (
                 <div
